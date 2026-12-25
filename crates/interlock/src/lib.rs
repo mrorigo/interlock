@@ -26,9 +26,9 @@ pub use coordinator::{
     RetirementEvidence, StationaryEvidence,
 };
 pub use execution::{
-    ArrivalEvidence, ExecutionCoordinator, ExecutionError, ExecutionSnapshot, ExecutionState,
-    FaultReason, Grant, LastKnownState, LiveLocks, LiveResourceConflict, RecoveryEvidence,
-    deadlock_candidates,
+    ArrivalDeviation, ArrivalEvidence, ArrivalTiming, ExecutionCoordinator, ExecutionError,
+    ExecutionSnapshot, ExecutionState, FaultReason, Grant, LastKnownState, LiveLocks,
+    LiveResourceConflict, RecoveryEvidence, deadlock_candidates,
 };
 pub use ledger::{
     Claim, CommitError, CommitReceipt, Conflict, Ledger, NewClaim, OwnerLoad, Provenance,

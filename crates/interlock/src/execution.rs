@@ -35,6 +35,34 @@ pub enum FaultReason {
     Other(u32),
 }
 
+/// Timing classification for the latest confirmed arrival of an owner.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ArrivalTiming {
+    /// Arrival evidence preceded the scheduled arrival.
+    EarlyBy(u64),
+    /// Arrival evidence matched the scheduled arrival.
+    OnTime,
+    /// Arrival evidence followed the scheduled arrival.
+    LateBy(u64),
+}
+
+/// Latest confirmed timing deviation retained for one owner.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ArrivalDeviation {
+    /// Owner whose arrival was confirmed.
+    pub owner: OwnerId,
+    /// Managed plan identity.
+    pub plan_id: PlanId,
+    /// Completed zero-based step.
+    pub step_index: usize,
+    /// Arrival tick in the committed plan.
+    pub scheduled_arrival: Tick,
+    /// Tick supplied by trusted arrival evidence.
+    pub observed_at: Tick,
+    /// Difference between planned and observed arrival.
+    pub timing: ArrivalTiming,
+}
+
 /// Read-only state of one execution owner.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ExecutionState {
@@ -164,6 +192,7 @@ pub struct ExecutionSnapshot {
     owners: BTreeMap<OwnerId, ExecutionState>,
     retired: BTreeSet<OwnerId>,
     last_observed: Option<Tick>,
+    arrival_deviations: BTreeMap<OwnerId, ArrivalDeviation>,
 }
 
 impl ExecutionSnapshot {
@@ -195,6 +224,10 @@ impl ExecutionSnapshot {
     #[must_use]
     pub const fn last_observed(&self) -> Option<Tick> {
         self.last_observed
+    }
+    /// Returns each owner's latest confirmed arrival timing record.
+    pub fn arrival_deviations(&self) -> impl Iterator<Item = &ArrivalDeviation> {
+        self.arrival_deviations.values()
     }
 }
 
@@ -339,6 +372,7 @@ struct Gate {
     live: BTreeMap<crate::ResourceId, BTreeMap<OwnerId, u32>>,
     retired: BTreeSet<OwnerId>,
     last_observed: Option<Tick>,
+    arrival_deviations: BTreeMap<OwnerId, ArrivalDeviation>,
 }
 
 impl Gate {
@@ -351,6 +385,7 @@ impl Gate {
             live: BTreeMap::new(),
             retired: BTreeSet::new(),
             last_observed: None,
+            arrival_deviations: BTreeMap::new(),
         }
     }
     fn check_revision(&self, expected: Revision) -> Result<(), ExecutionError> {
@@ -551,6 +586,7 @@ impl ExecutionCoordinator {
             owners: self.gate.view(),
             retired: self.gate.retired.clone(),
             last_observed: self.gate.last_observed,
+            arrival_deviations: self.gate.arrival_deviations.clone(),
         }
     }
     /// Plans against the managed authority's immutable snapshot.
@@ -915,6 +951,7 @@ impl ExecutionCoordinator {
             plan_id,
             step_index,
             edge,
+            arrive,
             issued_at,
             ..
         } = state
@@ -935,6 +972,7 @@ impl ExecutionCoordinator {
                 .checked_add(1)
                 .ok_or(ExecutionError::ArithmeticExhausted)?,
         );
+        let scheduled_arrival = *arrive;
         let graph_edge = self
             .gate
             .graph
@@ -957,6 +995,26 @@ impl ExecutionCoordinator {
                 plan_id: Some(active_plan),
                 next_step,
                 locks: node.hold.clone(),
+            },
+        );
+        let timing = match evidence.observed_at.get().cmp(&scheduled_arrival.get()) {
+            core::cmp::Ordering::Less => {
+                ArrivalTiming::EarlyBy(scheduled_arrival.get() - evidence.observed_at.get())
+            }
+            core::cmp::Ordering::Equal => ArrivalTiming::OnTime,
+            core::cmp::Ordering::Greater => {
+                ArrivalTiming::LateBy(evidence.observed_at.get() - scheduled_arrival.get())
+            }
+        };
+        self.gate.arrival_deviations.insert(
+            evidence.owner,
+            ArrivalDeviation {
+                owner: evidence.owner,
+                plan_id: active_plan,
+                step_index: evidence.step_index,
+                scheduled_arrival,
+                observed_at: evidence.observed_at,
+                timing,
             },
         );
         self.gate.refresh_index();

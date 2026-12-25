@@ -24,7 +24,8 @@ combined authority that commits coordinator and gate changes together.
 
 - `crates/interlock`: library, designed for `no_std + alloc`.
 - `crates/interlock-cli`: standard-library JSON `validate`, `plan`, `batch`, and
-  `replay` commands.
+  `replay` commands, plus the deterministic `interlock-warehouse` scenario
+  generator.
 - `tests/fixtures`: versioned JSON scenarios and expected canonical results.
 - `examples`: runnable integration examples added as capabilities are delivered.
 

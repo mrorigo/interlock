@@ -122,6 +122,25 @@ claim IDs, attempts, and aggregate work counters. The CLI uses an in-memory coor
 persist authority state between invocations. `no_batch_found_with_orders` is
 limited to the supplied orders and model. It does not claim joint infeasibility.
 
+## Deterministic warehouse scenario generator
+
+`interlock-warehouse ROWS COLUMNS AGENTS` writes a version 1 batch scenario to
+stdout. For example:
+
+```sh
+cargo run -p interlock-cli --bin interlock-warehouse -- 8 12 6 > warehouse.json
+cargo run -p interlock-cli -- batch warehouse.json
+```
+
+The generator is deterministic for the same dimensions. It creates a
+rectangular four-neighbor directed grid, gives each node a capacity-1 hold
+resource, and gives each undirected corridor a shared capacity-1 resource for
+both directions. Agents start in distinct cells along the first row and target
+the corresponding cells in the last row. Priorities decrease by column index.
+Rows and columns must each be at least two; the grid is capped at 10,000 nodes,
+and the agent count must be between one and the number of columns (maximum
+1,000). The output uses no random seed or host-dependent data.
+
 ## Replay trace version 1
 
 `interlock replay` requires `"scenario_kind":"replay"` and the common graph,
@@ -163,6 +182,8 @@ that the prior edge envelope is clear. It replaces edge locks with the
 destination hold. The observation can precede the planned arrival tick when
 physical arrival is confirmed early; the next step still requires its exact
 scheduled departure. Late arrival keeps all locks until valid evidence arrives.
+The execution snapshot retains each owner's latest confirmed arrival timing as
+`EarlyBy`, `OnTime`, or `LateBy`, measured against the plan's arrival tick.
 
 Quarantine keeps the current locks and blocks grants. `recover` requires
 explicit clearance plus either a stationary node assertion or an out-of-domain

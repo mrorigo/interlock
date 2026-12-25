@@ -11,6 +11,11 @@ name = "interlock"
 path = "src/main.rs"
 doc = false
 
+[[bin]]
+name = "interlock-warehouse"
+path = "src/bin/warehouse_scenario.rs"
+doc = false
+
 [dependencies]
 interlock = { path = "../interlock" }
 serde = { version = "1", features = ["derive"] }
