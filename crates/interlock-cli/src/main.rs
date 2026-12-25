@@ -333,6 +333,21 @@ fn main() -> ExitCode {
     }
 }
 
+pub fn fuzz_input(bytes: &[u8]) {
+    if bytes.len() as u64 > MAX_INPUT_BYTES {
+        return;
+    }
+    if let Ok(scenario) = serde_json::from_slice::<Scenario>(bytes) {
+        let _ = build(scenario);
+    }
+    if let Ok(scenario) = serde_json::from_slice::<BatchScenario>(bytes) {
+        let _ = build_batch(scenario);
+    }
+    if let Ok(scenario) = serde_json::from_slice::<ReplayScenario>(bytes) {
+        let _ = run_replay(scenario);
+    }
+}
+
 fn run() -> Result<u8, (u8, String)> {
     let mut args = std::env::args().skip(1);
     let command = args.next().ok_or_else(|| {

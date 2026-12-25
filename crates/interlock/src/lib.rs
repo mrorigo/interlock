@@ -4,8 +4,8 @@
 //! Deterministic coordination of capacity-constrained resources over logical time.
 //!
 //! The library models reservations and planning independently of geometry, robots,
-//! storage, transport, and wall-clock time. The public model is being built in
-//! stages; see the repository's `docs/SPEC.md` for the normative contract.
+//! storage, transport, and wall-clock time. See the repository's `docs/SPEC.md`
+//! for the normative contract.
 
 extern crate alloc;
 

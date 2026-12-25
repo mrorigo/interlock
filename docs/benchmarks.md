@@ -18,8 +18,7 @@ memory are not instrumented.
 Recorded environment: Rust 1.99.1, `aarch64-apple-darwin`, macOS arm64,
 optimized Cargo bench profile, default `interlock` features. These are one-run
 observations on a shared developer machine, not service-level targets or
-cross-machine comparisons. The seed shown in case parameters is `0x5eed` where
-the workload uses seeded input; deterministic model constructors need no RNG.
+cross-machine comparisons. Inputs are deterministic; no random seed is needed.
 
 ## Results
 
@@ -27,49 +26,61 @@ Latency values are nanoseconds. Throughput is logical operations per second;
 its numerator is the workload's own operation counter, so it is only comparable
 within a workload family.
 
-| Workload | Parameters | p50 | p95 | p99 | max | Ops | Success | Exhausted | Ops/s |
+| Workload | Parameters | p50 ns | p95 ns | p99 ns | max ns | Ops | Success | Exhausted | Ops/s |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Ledger replacement | 1k claims, 1 resource | 474084 | 582499 | 616957 | 624208 | 1000 | 31/31 | 0 | 2109330 |
-| Ledger query | 1k claims, 1 resource | 557625 | 698750 | 768579 | 791042 | 1000 | 31/31 | 0 | 1793319 |
-| Ledger replacement | 1k claims, 100 resources | 103958 | 131812 | 156695 | 164333 | 1000 | 31/31 | 0 | 9619269 |
-| Ledger query | 1k claims, 100 resources | 4750 | 6645 | 10278 | 11791 | 10 | 31/31 | 0 | 2105263 |
-| Ledger replacement | 1k claims, 1k resources | 137416 | 170313 | 199667 | 210542 | 1000 | 31/31 | 0 | 7277172 |
-| Ledger query | 1k claims, 1k resources | 500 | 854 | 1695 | 1958 | 1 | 31/31 | 0 | 2000000 |
-| Ledger replacement | 10k claims, 1 resource | 2461083 | 3437250 | 3923808 | 4056583 | 10000 | 31/31 | 0 | 4063251 |
-| Ledger query | 10k claims, 1 resource | 2615041 | 2802125 | 2924237 | 2935875 | 10000 | 31/31 | 0 | 3824031 |
-| Ledger replacement | 10k claims, 100 resources | 868584 | 933979 | 956720 | 962958 | 10000 | 31/31 | 0 | 11512991 |
-| Ledger query | 10k claims, 100 resources | 21458 | 33417 | 41970 | 44083 | 100 | 31/31 | 0 | 4660266 |
-| Ledger replacement | 10k claims, 1k resources | 830834 | 865000 | 884987 | 893500 | 10000 | 31/31 | 0 | 12036098 |
-| Ledger query | 10k claims, 1k resources | 3125 | 3916 | 7541 | 9041 | 10 | 31/31 | 0 | 3200000 |
-| Ledger replacement | 100k claims, 1 resource | 25076000 | 26457667 | 26913825 | 26991625 | 100000 | 31/31 | 0 | 3987876 |
-| Ledger query | 100k claims, 1 resource | 26739167 | 27510250 | 27656995 | 27719458 | 100000 | 31/31 | 0 | 3739832 |
-| Ledger replacement | 100k claims, 100 resources | 10604125 | 11005812 | 11730499 | 12032500 | 100000 | 31/31 | 0 | 9430292 |
-| Ledger query | 100k claims, 100 resources | 220375 | 262854 | 297754 | 311542 | 1000 | 31/31 | 0 | 4537719 |
-| Ledger replacement | 100k claims, 1k resources | 10238625 | 10639125 | 11306437 | 11592000 | 100000 | 31/31 | 0 | 9766936 |
-| Ledger query | 100k claims, 1k resources | 21458 | 26250 | 57787 | 71250 | 100 | 31/31 | 0 | 4660266 |
-| Sparse time | gap 1k, one claim | 292 | 500 | 1108 | 1333 | 2 | 31/31 | 0 | 6849315 |
-| Sparse time | gap 1e12, one claim | 334 | 416 | 445 | 458 | 2 | 31/31 | 0 | 5988023 |
-| Sparse time | gap `u64::MAX - 2`, one claim | 334 | 416 | 445 | 458 | 2 | 31/31 | 0 | 5988023 |
-| Single-agent line | 101 nodes, 100 edges | 150041 | 204666 | 236062 | 245750 | 702 | 31/31 | 0 | 4678721 |
-| Warehouse batch | 20 independent owners | 600125 | 702291 | 765791 | 791416 | 180 | 31/31 | 0 | 299937 |
-| Warehouse batch | 100 independent owners | 12636416 | 12839937 | 13105683 | 13216584 | 900 | 31/31 | 0 | 71222 |
-| Execution authority | one owner, delayed tick | 9167 | 14833 | 23395 | 26958 | 2 | 31/31 | 0 | 218173 |
-| Adversarial parallel edges | 100 edges, successor budget 10k | 31208 | 37750 | 47941 | 50292 | 504 | 31/31 | 0 | 16149705 |
-| Budget exhaustion | 100 edges, successor budget 0 | 3000 | 3458 | 3587 | 3625 | 6 | 0/31 | 31 | 2000000 |
+| Ledger replacement | claims=1000, resources=1, distribution=uniform_sparse | 387958 | 461375 | 493225 | 505750 | 1000 | 31/31 | 0 | 2577598 |
+| Ledger safe query | claims=1000, resources=1 | 424125 | 483979 | 542753 | 564166 | 1000 | 31/31 | 0 | 2357795 |
+| Ledger replacement | claims=1000, resources=100, distribution=uniform_sparse | 83709 | 109666 | 127199 | 132500 | 1000 | 31/31 | 0 | 11946146 |
+| Ledger safe query | claims=1000, resources=100 | 3541 | 4104 | 5400 | 5875 | 10 | 31/31 | 0 | 2824060 |
+| Ledger replacement | claims=1000, resources=1000, distribution=uniform_sparse | 112541 | 126021 | 151054 | 160917 | 1000 | 31/31 | 0 | 8885650 |
+| Ledger safe query | claims=1000, resources=1000 | 333 | 583 | 1129 | 1292 | 1 | 31/31 | 0 | 3003003 |
+| Ledger replacement | claims=10000, resources=1, distribution=uniform_sparse | 2373917 | 2835499 | 3140024 | 3241000 | 10000 | 31/31 | 0 | 4212447 |
+| Ledger safe query | claims=10000, resources=1 | 2705959 | 2860187 | 2876371 | 2878709 | 10000 | 31/31 | 0 | 3695547 |
+| Ledger replacement | claims=10000, resources=100, distribution=uniform_sparse | 890083 | 939374 | 945974 | 946000 | 10000 | 31/31 | 0 | 11234907 |
+| Ledger safe query | claims=10000, resources=100 | 23625 | 25479 | 35658 | 39708 | 100 | 31/31 | 0 | 4232804 |
+| Ledger replacement | claims=10000, resources=1000, distribution=uniform_sparse | 882833 | 917229 | 934534 | 940834 | 10000 | 31/31 | 0 | 11327170 |
+| Ledger safe query | claims=10000, resources=1000 | 2625 | 3208 | 7887 | 9750 | 10 | 31/31 | 0 | 3809523 |
+| Ledger replacement | claims=100000, resources=1, distribution=uniform_sparse | 24565334 | 25643916 | 27087145 | 27658333 | 100000 | 31/31 | 0 | 4070777 |
+| Ledger safe query | claims=100000, resources=1 | 28384250 | 28773437 | 29455879 | 29717792 | 100000 | 31/31 | 0 | 3523080 |
+| Ledger replacement | claims=100000, resources=100, distribution=uniform_sparse | 10451583 | 10750416 | 11506183 | 11772083 | 100000 | 31/31 | 0 | 9567928 |
+| Ledger safe query | claims=100000, resources=100 | 235625 | 267708 | 292984 | 301459 | 1000 | 31/31 | 0 | 4244031 |
+| Ledger replacement | claims=100000, resources=1000, distribution=uniform_sparse | 9981792 | 10208458 | 10222016 | 10227792 | 100000 | 31/31 | 0 | 10018241 |
+| Ledger safe query | claims=100000, resources=1000 | 22542 | 25812 | 37366 | 41917 | 100 | 31/31 | 0 | 4436163 |
+| Overlapping-owner replacement | claims=1000, resources=1, distribution=fully_overlapping_same_owner, capacity=2 | 72875 | 89396 | 108503 | 114791 | 1000 | 31/31 | 0 | 13722126 |
+| Overlapping-owner query | claims=1000, resources=1, distribution=fully_overlapping_same_owner, capacity=2 | 14417 | 23479 | 28529 | 29792 | 1000 | 31/31 | 0 | 69362558 |
+| Overlapping-owner replacement | claims=10000, resources=1, distribution=fully_overlapping_same_owner, capacity=2 | 1175375 | 1240708 | 1288895 | 1299583 | 10000 | 31/31 | 0 | 8507923 |
+| Overlapping-owner query | claims=10000, resources=1, distribution=fully_overlapping_same_owner, capacity=2 | 247709 | 308875 | 348024 | 364125 | 10000 | 31/31 | 0 | 40369950 |
+| Overlapping-owner replacement | claims=100000, resources=1, distribution=fully_overlapping_same_owner, capacity=2 | 13104042 | 14104604 | 14180808 | 14211334 | 100000 | 31/31 | 0 | 7631233 |
+| Overlapping-owner query | claims=100000, resources=1, distribution=fully_overlapping_same_owner, capacity=2 | 3131000 | 3258958 | 3865008 | 4119708 | 100000 | 31/31 | 0 | 31938677 |
+| Sparse time | gap=1000, claims=1 | 250 | 458 | 1578 | 2041 | 2 | 31/31 | 0 | 8000000 |
+| Sparse time | gap=1000000000000, claims=1 | 250 | 250 | 366 | 417 | 2 | 31/31 | 0 | 8000000 |
+| Sparse time | gap=18446744073709551613, claims=1 | 250 | 271 | 292 | 292 | 2 | 31/31 | 0 | 8000000 |
+| Single-agent line | nodes=101, edges=100, claims=0 | 143958 | 181937 | 232433 | 249584 | 702 | 31/31 | 0 | 4876422 |
+| Reserved grid | side=16, nodes=256, directed_edges=960, blocked_edges=480, block_until=10 | 690333 | 789396 | 816400 | 822000 | 5780 | 31/31 | 0 | 8372770 |
+| Warehouse batch end-to-end | owners=20, layout=independent_vertical_lanes | 598292 | 721708 | 748367 | 752042 | 180 | 31/31 | 0 | 300856 |
+| Warehouse batch end-to-end | owners=100, layout=independent_vertical_lanes | 12807750 | 13522709 | 13727754 | 13769667 | 900 | 31/31 | 0 | 70269 |
+| Warehouse batch end-to-end | owners=500, layout=independent_vertical_lanes | 308224250 | 316705604 | 320614895 | 321908583 | 4500 | 31/31 | 0 | 14599 |
+| Warehouse batch end-to-end | owners=1000, layout=independent_vertical_lanes | 1287337500 | 1328899041 | 1349045837 | 1357111375 | 9000 | 31/31 | 0 | 6991 |
+| Execution authority end-to-end | owners=1, delayed_ticks=1 | 8958 | 13416 | 27216 | 32667 | 2 | 31/31 | 0 | 223264 |
+| Adversarial parallel edges | edges=100, successor_budget=10000 | 30458 | 35354 | 36891 | 37542 | 504 | 31/31 | 0 | 16547376 |
+| Adversarial budget exhaustion | edges=100, successor_budget=0 | 2542 | 2708 | 2953 | 3041 | 6 | 0/31 | 31 | 2360346 |
 
 Ledger replacement measures cloning the prepared ledger plus a one-claim
-transaction. Safe query excludes catalog and ledger setup. Batch timing includes
-model construction, proposal, and commit. Execution-authority timing includes
-model construction, registration, planning, commit, authorization, and arrival.
-Planner rows time planning against prebuilt snapshots. The budget-exhaustion
-case deliberately exercises rejection on every sample.
+transaction. The uniform sparse cases use distinct owners. The overlapping
+owner cases store fully overlapping claims from one owner against capacity two,
+then measure a same-owner addition and a safe query. Safe query excludes
+catalog and ledger setup. Batch timing includes model construction, proposal,
+and commit. Execution-authority timing includes model construction,
+registration, planning, commit, authorization, and arrival. Planner rows time
+planning against prebuilt snapshots. The budget-exhaustion case deliberately
+exercises rejection on every sample.
 
 The sparse-time cases show similar query latency across gaps spanning almost
 the full `u64` domain, consistent with work depending on claim boundaries
-rather than enumerating ticks. Batch cost grows substantially between 20 and
-100 owners; this harness does not isolate construction, planning, or commit, so
-the numbers do not identify which phase dominates. Allocation and memory costs
-remain unmeasured.
+rather than enumerating ticks. The expanded batch run reaches 1,000 owners;
+its end-to-end p50 is about 1.29 seconds on this machine. Batch timing does not
+isolate construction, planning, or commit, so it does not identify which phase
+dominates. Allocation and memory costs remain unmeasured.
 
 ## Earlier smoke measurement
 
