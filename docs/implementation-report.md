@@ -58,7 +58,7 @@ fuzz sessions completed without a crash:
 |---|---:|
 | `model_transactions` | 481,009 |
 | `planner_verification` | 1,079,656 |
-| `cli_inputs` | 1,076,130 |
+| `cli_inputs` | 1,133,056 |
 
 Coverage from `cargo +nightly llvm-cov --workspace --all-features --summary-only`
 is 87.74% of lines and 84.40% of regions. The CLI binary accounts for most
@@ -89,11 +89,13 @@ the CLI still requires publishing the matching `interlock` version first.
 3. Package archives verify locally. Registry publication and verification
    against the published dependency graph have not been performed. The CLI
    package must follow the matching library version on crates.io.
-4. The clean worktree gate run at `6f2ce08` preceded the shared wire DTO move.
-   Re-run the gates from a clean worktree at the final follow-up commit before
-   marking this evidence item complete. The machine's Homebrew Cargo/Rust
-   binaries do not select installed rustup targets automatically, so isolated
-   WASM and nightly commands must select the matching rustup `rustc` explicitly.
+4. The full gate list passed from a detached worktree at `9c958a1`, including
+   formatting, Clippy, workspace/no_std/release/MSRV tests, WASM, both package
+   verifications, fuzz-target compilation, and the benchmark harness. The
+   machine's Homebrew Cargo/Rust binaries do not select installed rustup
+   targets automatically, so isolated WASM and nightly commands selected the
+   matching rustup `rustc` explicitly. The benchmark exited successfully; its
+   toolchain emitted a non-fatal `rust-objcopy` debug-stripping warning.
 
 ## Release scope
 
