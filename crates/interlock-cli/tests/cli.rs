@@ -1,4 +1,3 @@
-// Rust guideline compliant 2026-12-25
 #![forbid(unsafe_code)]
 
 use std::fs;
@@ -6,21 +5,21 @@ use std::process::Command;
 
 fn fixture() -> String {
     format!(
-        "{}/../../tests/fixtures/stage2_minimal.json",
+        "{}/../../tests/fixtures/minimal_plan.json",
         env!("CARGO_MANIFEST_DIR")
     )
 }
 
 fn batch_fixture() -> String {
     format!(
-        "{}/../../tests/fixtures/stage4_batch.json",
+        "{}/../../tests/fixtures/prioritized_batch.json",
         env!("CARGO_MANIFEST_DIR")
     )
 }
 
 fn replay_fixture() -> String {
     format!(
-        "{}/../../tests/fixtures/stage4_replay.json",
+        "{}/../../tests/fixtures/batch_replay.json",
         env!("CARGO_MANIFEST_DIR")
     )
 }

@@ -1,4 +1,3 @@
-// Rust guideline compliant 2026-12-25
 //! Checked logical time, positive durations, and half-open intervals.
 
 use core::num::NonZeroU64;

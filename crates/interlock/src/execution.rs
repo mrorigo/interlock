@@ -1,4 +1,3 @@
-// Rust guideline compliant 2026-12-25
 //! Process-local live occupancy locks and the combined execution authority.
 
 use alloc::collections::{BTreeMap, BTreeSet};
@@ -1304,6 +1303,7 @@ mod tests {
     use crate::planner::{PlanOutcome, SearchBudget};
     use crate::resource::{Demand, DemandSet, ResourceCatalog, ResourceDefinition};
     use crate::{DomainId, DurationTicks, GraphVersion, ModelLimits, ResourceId};
+    use alloc::vec;
     use core::num::NonZeroU32;
 
     fn system() -> ExecutionCoordinator {

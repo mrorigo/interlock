@@ -1,4 +1,3 @@
-// Rust guideline compliant 2026-12-25
 //! Deterministic Safe Interval Path Planning and independent plan verification.
 
 use alloc::collections::{BTreeMap, BinaryHeap};

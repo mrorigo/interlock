@@ -1,4 +1,3 @@
-// Rust guideline compliant 2026-12-25
 //! Compares safe-interval query cost across sparse logical tick distances.
 
 use std::hint::black_box;

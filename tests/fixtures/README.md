@@ -7,12 +7,12 @@ ordering. Add the scenario kind, schema version, and expected result alongside
 each fixture. Store deterministic seeds and minimized regressions for generated
 tests here or in the adjacent test module, with a clear link between them.
 
-`stage2_minimal.json` is the canonical single-plan CLI smoke fixture. Its
+`minimal_plan.json` is the canonical single-plan CLI smoke fixture. Its
 expected route, claim order, counters, and exit status are asserted by
 `crates/interlock-cli/tests/cli.rs`. Generated SIPP/oracle cases use a fixed
 seed in `crates/interlock/src/planner.rs` and assert earliest arrival.
 
-`stage4_batch.json` is the prioritized M02 scenario and verifies the explicit
-alternate order plus one atomic commit. `stage4_replay.json` records the same
+`prioritized_batch.json` is the prioritized M02 scenario and verifies the
+explicit alternate order plus one atomic commit. `batch_replay.json` records the same
 decision as ordered register and batch operations and checks the route claims,
 counters, and revision.

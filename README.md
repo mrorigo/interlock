@@ -29,6 +29,23 @@ combined authority that commits coordinator and gate changes together.
 - `tests/fixtures`: versioned JSON scenarios and expected canonical results.
 - `examples`: runnable integration examples added as capabilities are delivered.
 
+## Quick start
+
+Run the documented single-plan scenario:
+
+```sh
+cargo run -p interlock-cli -- plan tests/fixtures/minimal_plan.json
+```
+
+Generate a deterministic warehouse batch scenario and run it:
+
+```sh
+cargo run -p interlock-cli --bin interlock-warehouse -- 8 12 6 > warehouse.json
+cargo run -p interlock-cli -- batch warehouse.json
+```
+
+The Rust API walkthroughs are in [`docs/integration.md`](docs/integration.md).
+
 The library defaults to the `std` feature. Use `--no-default-features` to check
 the core's `no_std + alloc` configuration. The optional `serde` feature is for
 versioned data exchange and must not bypass model validation.

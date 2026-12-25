@@ -1,4 +1,3 @@
-// Rust guideline compliant 2026-12-25
 //! Managed ownership and atomic plan lifecycle over a private reservation ledger.
 
 use crate::graph::{Graph, GraphError};
@@ -59,7 +58,7 @@ pub enum ManagedState {
         /// Canonical verified route.
         plan: Plan,
         /// Original request used to validate the route.
-        request: PlanRequest,
+        request: alloc::boxed::Box<PlanRequest>,
         /// Ledger revision that installed the plan.
         revision: Revision,
     },
@@ -598,7 +597,7 @@ impl Coordinator {
                     state: ManagedState::Planned {
                         plan_id: committed.plan_id,
                         plan: committed.plan.clone(),
-                        request: proposed_plan.participant.request.clone(),
+                        request: alloc::boxed::Box::new(proposed_plan.participant.request.clone()),
                         revision: receipt.current.revision,
                     },
                 },
@@ -661,7 +660,7 @@ impl Coordinator {
                 state: ManagedState::Planned {
                     plan_id,
                     plan: plan.clone(),
-                    request: request.clone(),
+                    request: alloc::boxed::Box::new(request.clone()),
                     revision: receipt.current.revision,
                 },
             },

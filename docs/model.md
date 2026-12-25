@@ -113,7 +113,7 @@ and share one `start_at`. Priority is a canonical signed decimal string; higher
 values run first, then owner and request IDs break ties. The global budget is
 shared across all requests and alternate orders. `alternate_orders` is null or
 an ordered list of complete owner permutations; the baseline priority order is
-always attempted first. The checked-in `tests/fixtures/stage4_batch.json`
+always attempted first. The checked-in `tests/fixtures/prioritized_batch.json`
 shows the order-dependent M02 example.
 
 A successful batch result contains its base token, committed token, winning
@@ -158,7 +158,7 @@ The batch expectation records `result`, `revision`, `planning_order`, `arrivals`
 the exact canonical `claims`, and every `stats` counter including
 `exhausted_budget`. The replay runner rebuilds one in-memory coordinator,
 applies operations in order, and compares each expected revision and batch
-decision. A mismatch exits 5. `tests/fixtures/stage4_replay.json` is the golden
+decision. A mismatch exits 5. `tests/fixtures/batch_replay.json` is the golden
 trace for the alternate-order batch example.
 
 ## In-process execution authority

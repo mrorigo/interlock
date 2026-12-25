@@ -1,4 +1,3 @@
-// Rust guideline compliant 2026-12-25
 //! Shared scalar types, configured model limits, and stable decision version.
 
 /// Version of deterministic algorithm and decision-record semantics.

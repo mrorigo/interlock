@@ -1,4 +1,3 @@
-// Rust guideline compliant 2026-12-25
 #![forbid(unsafe_code)]
 
 //! Versioned JSON scenario validation and single-agent planning commands.

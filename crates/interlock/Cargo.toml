@@ -30,5 +30,11 @@ path = "../../benches/sparse_time.rs"
 harness = false
 required-features = ["std"]
 
+[[bench]]
+name = "workloads"
+path = "../../benches/workloads.rs"
+harness = false
+required-features = ["std"]
+
 [lints]
 workspace = true

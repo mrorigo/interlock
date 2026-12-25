@@ -12,6 +12,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
+          targets: wasm32-unknown-unknown
       - name: Format
         run: cargo fmt --all -- --check
       - name: Clippy
@@ -24,3 +25,19 @@ jobs:
         run: cargo check -p interlock --no-default-features --features serde
       - name: Documentation
         run: cargo doc --workspace --all-features --no-deps
+      - name: Release tests
+        run: cargo test --workspace --all-features --release
+      - name: WASM no_std library
+        run: cargo check -p interlock --no-default-features --target wasm32-unknown-unknown
+
+  msrv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.85.0
+        with:
+          components: clippy, rustfmt
+      - name: MSRV tests
+        run: cargo test --workspace --all-features
+      - name: MSRV no_std library
+        run: cargo check -p interlock --no-default-features

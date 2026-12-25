@@ -1,4 +1,3 @@
-// Rust guideline compliant 2026-12-25
 //! Demonstrates a late arrival retaining a live corridor lock until evidence.
 
 use interlock::coordinator::{Coordinator, StationaryEvidence};

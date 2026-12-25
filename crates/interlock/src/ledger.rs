@@ -1,4 +1,3 @@
-// Rust guideline compliant 2026-12-25
 //! Revisioned reservation ledger, immutable snapshots, and safe interval queries.
 
 use alloc::collections::{BTreeMap, BTreeSet};

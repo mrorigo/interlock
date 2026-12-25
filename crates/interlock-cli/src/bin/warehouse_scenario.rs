@@ -1,4 +1,3 @@
-// Rust guideline compliant 2026-12-25
 //! Generates a deterministic rectangular warehouse batch scenario as JSON.
 
 use serde_json::{Value, json};

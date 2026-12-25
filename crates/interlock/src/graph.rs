@@ -1,4 +1,3 @@
-// Rust guideline compliant 2026-12-25
 //! Validated immutable directed graphs and request access filters.
 
 use alloc::collections::{BTreeMap, BTreeSet};

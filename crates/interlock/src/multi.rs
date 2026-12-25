@@ -1,4 +1,3 @@
-// Rust guideline compliant 2026-12-25
 //! Deterministic prioritized batch planning and provisional commit records.
 
 use alloc::vec::Vec;

@@ -1,4 +1,3 @@
-// Rust guideline compliant 2026-12-25
 //! Immutable resource catalogs and canonical demand sets.
 
 use alloc::collections::BTreeMap;

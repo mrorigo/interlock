@@ -1,4 +1,3 @@
-// Rust guideline compliant 2026-12-25
 //! Creates adjacent reservations and queries their load.
 
 use std::num::NonZeroU32;
