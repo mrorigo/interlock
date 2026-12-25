@@ -1,0 +1,25 @@
+// Rust guideline compliant 2026-12-25
+#![cfg_attr(not(feature = "std"), no_std)]
+#![forbid(unsafe_code)]
+
+//! Deterministic coordination of capacity-constrained resources over logical time.
+//!
+//! The library models reservations and planning independently of geometry, robots,
+//! storage, transport, and wall-clock time. The public model is being built in
+//! stages; see the repository's `docs/SPEC.md` for the normative contract.
+
+extern crate alloc;
+
+pub mod diagnostics;
+pub mod graph;
+pub mod ledger;
+pub mod multi;
+pub mod planner;
+pub mod resource;
+pub mod time;
+pub mod types;
+
+pub use types::{
+    ClaimId, DECISION_VERSION, DomainId, EdgeId, GrantId, GraphVersion, LimitKind, ModelError,
+    ModelLimits, NodeId, OwnerId, PlanId, RequestId, ResourceId, Revision, Tick,
+};
