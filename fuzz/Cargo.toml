@@ -16,6 +16,7 @@ serde_json = "1"
 
 [dependencies.interlock]
 path = "../crates/interlock"
+features = ["serde"]
 
 [[bin]]
 name = "model_transactions"

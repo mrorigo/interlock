@@ -13,6 +13,9 @@ the remaining limits directly.
 - Added a README quick start and links to the integration and model guides.
 - Added three fuzz targets: ledger transaction invariants, planner result
   verification, and CLI scenario, batch, and replay input validation.
+- Moved the versioned serde wire DTOs into the library's optional `serde`
+  feature. The CLI uses these shared DTOs and retains checked conversion into
+  validated graph, ledger, and planner types.
 - Added CI checks for release tests, WASM `no_std`, Rust 1.85, and fuzz-target
   compilation.
 - Expanded `benches/workloads.rs` to cover uniform and fully overlapping
@@ -86,8 +89,11 @@ the CLI still requires publishing the matching `interlock` version first.
 3. Package archives verify locally. Registry publication and verification
    against the published dependency graph have not been performed. The CLI
    package must follow the matching library version on crates.io.
-4. A clean-checkout run is still pending. Run the recorded gates after the
-   follow-up evidence commit to verify the committed tree independently.
+4. The clean worktree gate run at `6f2ce08` preceded the shared wire DTO move.
+   Re-run the gates from a clean worktree at the final follow-up commit before
+   marking this evidence item complete. The machine's Homebrew Cargo/Rust
+   binaries do not select installed rustup targets automatically, so isolated
+   WASM and nightly commands must select the matching rustup `rustc` explicitly.
 
 ## Release scope
 

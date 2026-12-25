@@ -19,6 +19,8 @@ pub mod planner;
 pub mod resource;
 pub mod time;
 pub mod types;
+#[cfg(feature = "serde")]
+pub mod wire;
 
 pub use coordinator::{
     Coordinator, CoordinatorError, CoordinatorSnapshot, ManagedOwner, ManagedState, PlanReceipt,

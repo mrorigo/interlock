@@ -17,8 +17,7 @@ path = "src/bin/warehouse_scenario.rs"
 doc = false
 
 [dependencies]
-interlock = { path = "../interlock", version = "0.1.0" }
-serde = { version = "1", features = ["derive"] }
+interlock = { path = "../interlock", version = "0.1.0", features = ["serde"] }
 serde_json = "1"
 
 [lints]
