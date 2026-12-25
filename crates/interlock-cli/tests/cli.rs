@@ -100,3 +100,38 @@ fn replay_checks_ordered_batch_decision_and_revision() {
     assert_eq!(result["operations"], "3");
     assert_eq!(result["final_source"]["revision"], "3");
 }
+
+#[test]
+fn warehouse_generator_is_deterministic_and_emits_runnable_batch_input() {
+    let generator = env!("CARGO_BIN_EXE_interlock-warehouse");
+    let first = Command::new(generator)
+        .args(["3", "4", "2"])
+        .output()
+        .expect("run warehouse generator");
+    let second = Command::new(generator)
+        .args(["3", "4", "2"])
+        .output()
+        .expect("repeat warehouse generator");
+    assert_eq!(first.status.code(), Some(0));
+    assert_eq!(first.stdout, second.stdout);
+    let scenario: serde_json::Value = serde_json::from_slice(&first.stdout).expect("scenario JSON");
+    assert_eq!(scenario["scenario_kind"], "batch");
+    assert_eq!(scenario["nodes"].as_array().expect("nodes").len(), 12);
+    assert_eq!(
+        scenario["stationary"].as_array().expect("stationary").len(),
+        2
+    );
+
+    let path =
+        std::env::temp_dir().join(format!("interlock-warehouse-{}.json", std::process::id()));
+    fs::write(&path, &first.stdout).expect("write generated scenario");
+    let output = Command::new(env!("CARGO_BIN_EXE_interlock"))
+        .args(["batch", path.to_str().expect("scenario path")])
+        .output()
+        .expect("run generated batch");
+    let _ = fs::remove_file(path);
+    assert_eq!(output.status.code(), Some(0));
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout).expect("batch result");
+    assert_eq!(result["result"], "found");
+    assert_eq!(result["plans"].as_array().expect("plans").len(), 2);
+}

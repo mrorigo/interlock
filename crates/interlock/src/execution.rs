@@ -1505,6 +1505,14 @@ mod tests {
             .expect("late but confirmed arrival");
         assert_live_index(&authority);
         assert_eq!(
+            authority
+                .snapshot()
+                .arrival_deviations()
+                .next()
+                .map(|deviation| deviation.timing),
+            Some(ArrivalTiming::LateBy(1))
+        );
+        assert_eq!(
             authority.confirm_arrival(evidence),
             Err(ExecutionError::WrongGrant(OwnerId::new(1)))
         );
@@ -1637,6 +1645,14 @@ mod tests {
                 released_resources_clear: true,
             })
             .expect("early physical arrival");
+        assert_eq!(
+            authority
+                .snapshot()
+                .arrival_deviations()
+                .next()
+                .map(|deviation| deviation.timing),
+            Some(ArrivalTiming::EarlyBy(1))
+        );
         assert!(
             matches!(authority.authorize_step(OwnerId::new(1), plan_id, 1, Tick::new(3)), Err(ExecutionError::WrongTime { expected, actual }) if expected == Tick::new(4) && actual == Tick::new(3))
         );
@@ -1716,6 +1732,116 @@ mod tests {
             matches!(after_horizon.owner(OwnerId::new(1)), Some(ExecutionState::InTransit { grant_id, .. }) if *grant_id == grant.id)
         );
         assert_live_index(&authority);
+    }
+
+    #[test]
+    fn recovery_conflict_preserves_both_authorities_and_out_of_domain_retires() {
+        let mut authority = system();
+        register(&mut authority, 1, 1);
+        register(&mut authority, 2, 3);
+        let request = request(601, 2, 3, 4, 0, 3);
+        let plan_id = plan_and_commit(
+            &mut authority,
+            &request,
+            StationaryEvidence {
+                owner: OwnerId::new(2),
+                node: NodeId::new(3),
+                observed_at: Tick::new(0),
+            },
+        );
+        let grant = authority
+            .authorize_step(OwnerId::new(2), plan_id, 0, Tick::new(1))
+            .expect("grant");
+        authority
+            .quarantine(OwnerId::new(1), Tick::new(1), FaultReason::HealthLoss)
+            .expect("quarantine owner being recovered");
+        let before = authority.snapshot();
+        let conflict = RecoveryEvidence::Stationary {
+            owner: OwnerId::new(1),
+            node: NodeId::new(3),
+            observed_at: Tick::new(4),
+            old_resources_clear: true,
+        };
+        assert!(matches!(
+            authority.recover(
+                before.coordinator().token(),
+                before.gate_revision(),
+                conflict
+            ),
+            Err(ExecutionError::LiveConflict(_))
+        ));
+        let after = authority.snapshot();
+        assert_eq!(before.coordinator().token(), after.coordinator().token());
+        assert_eq!(before.gate_revision(), after.gate_revision());
+        assert!(matches!(
+            after.owner(OwnerId::new(1)),
+            Some(ExecutionState::Quarantined { .. })
+        ));
+        assert!(
+            matches!(after.owner(OwnerId::new(2)), Some(ExecutionState::InTransit { grant_id, .. }) if *grant_id == grant.id)
+        );
+        assert_live_index(&authority);
+
+        authority
+            .recover(
+                after.coordinator().token(),
+                after.gate_revision(),
+                RecoveryEvidence::OutOfDomain {
+                    owner: OwnerId::new(1),
+                    cleared_at: Tick::new(5),
+                    old_resources_clear: true,
+                },
+            )
+            .expect("out-of-domain recovery");
+        let retired = authority.snapshot();
+        assert!(retired.owner(OwnerId::new(1)).is_none());
+        assert!(retired.is_retired(OwnerId::new(1)));
+        assert_live_index(&authority);
+    }
+
+    #[test]
+    fn combined_batch_commit_updates_managed_plan_and_gate_together() {
+        let mut authority = system();
+        register(&mut authority, 1, 1);
+        let request = request(701, 1, 1, 2, 0, 3);
+        let evidence = StationaryEvidence {
+            owner: OwnerId::new(1),
+            node: NodeId::new(1),
+            observed_at: Tick::new(0),
+        };
+        let outcome = authority
+            .propose_batch(
+                &[crate::multi::BatchRequest {
+                    request,
+                    priority: 0,
+                    evidence,
+                }],
+                crate::multi::BatchBudget {
+                    queue_pops: 100,
+                    successor_examinations: 100,
+                    boundary_examinations: 100,
+                },
+                &[],
+            )
+            .expect("batch proposal");
+        let crate::multi::BatchOutcome::Found { proposal, .. } = outcome else {
+            panic!("expected batch")
+        };
+        let gate_revision = authority.snapshot().gate_revision();
+        let receipt = authority
+            .commit_batch(gate_revision, proposal)
+            .expect("atomic batch commit");
+        let owner = receipt.plans[0].owner;
+        assert!(
+            matches!(authority.snapshot().owner(owner), Some(ExecutionState::Stationary { plan_id: Some(id), next_step: 0, .. }) if *id == receipt.plans[0].plan_id)
+        );
+        assert_eq!(
+            authority
+                .authorize_step(owner, receipt.plans[0].plan_id, 0, Tick::new(1))
+                .expect("grant")
+                .step_index,
+            0
+        );
     }
 
     #[test]
