@@ -16,6 +16,9 @@ registered stationary owners, atomic plan replacement, explicit retirement,
 and restricted external block changes. Stage 4 adds prioritized batch planning
 with temporary holds, shared work budgets, explicit alternate orders, atomic
 commit, and semantic replay traces.
+Stage 5 adds a process-local execution gate with non-expiring live locks,
+scheduled grants, arrival confirmation, quarantine, explicit recovery, and a
+combined authority that commits coordinator and gate changes together.
 
 ## Workspace
 
@@ -45,7 +48,11 @@ result contract. The planner is bounded by caller budgets and configured model
 limits; it makes no global infeasibility claim beyond its modeled single-agent
 request and horizon.
 
-The coordinator owns its ledger and graph. Stationary and retirement evidence
-are trusted application assertions, not sensor certificates. Its ledger tracks
-current and future commitments; applications that need immutable history retain
-commit receipts and observations externally.
+The coordinator owns its ledger and graph. Stationary, retirement, arrival, and
+recovery evidence are trusted application assertions, not sensor certificates.
+The execution gate retains live locks until explicit evidence releases them;
+passing a planned arrival time never releases a lock. Applications that need
+durable history or process restart recovery must build those controls outside
+this in-memory authority and reconstruct occupancy from trusted evidence before
+issuing new grants. This model makes no physical safety or distributed fencing
+claim.

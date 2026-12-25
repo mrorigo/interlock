@@ -135,7 +135,7 @@ impl CoordinatorSnapshot {
 }
 
 /// The single mutable authority for managed owners and external blocks.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Coordinator {
     graph: Graph,
     ledger: Ledger,
@@ -687,6 +687,52 @@ impl Coordinator {
             .cloned()
             .ok_or(CoordinatorError::OwnerNotRegistered(evidence.owner))?;
         validate_evidence_without_request(&self.graph, &old, evidence)?;
+        let node = self
+            .graph
+            .node(evidence.node)
+            .ok_or(CoordinatorError::InvalidStationaryEvidence)?;
+        let add = hold_claims(
+            evidence.owner,
+            &node.hold,
+            evidence.observed_at,
+            Provenance::ManagedHold,
+        );
+        let receipt = self
+            .ledger
+            .try_commit(Transaction {
+                expected,
+                remove: old.claim_ids,
+                add,
+            })
+            .map_err(CoordinatorError::Ledger)?;
+        self.owners.insert(
+            evidence.owner,
+            ManagedOwner {
+                owner: evidence.owner,
+                claim_ids: receipt.added.iter().map(|claim| claim.id).collect(),
+                state: ManagedState::Stationary {
+                    node: evidence.node,
+                    since: evidence.observed_at,
+                },
+            },
+        );
+        Ok(receipt)
+    }
+
+    pub(crate) fn recover_to_hold(
+        &mut self,
+        expected: SnapshotToken,
+        evidence: StationaryEvidence,
+    ) -> Result<CommitReceipt, CoordinatorError> {
+        self.check_token(expected)?;
+        let old = self
+            .owners
+            .get(&evidence.owner)
+            .cloned()
+            .ok_or(CoordinatorError::OwnerNotRegistered(evidence.owner))?;
+        if self.graph.node(evidence.node).is_none() {
+            return Err(CoordinatorError::InvalidStationaryEvidence);
+        }
         let node = self
             .graph
             .node(evidence.node)

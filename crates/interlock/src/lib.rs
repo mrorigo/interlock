@@ -12,6 +12,7 @@ extern crate alloc;
 
 pub mod coordinator;
 pub mod diagnostics;
+pub mod execution;
 pub mod graph;
 pub mod ledger;
 pub mod multi;
@@ -23,6 +24,11 @@ pub mod types;
 pub use coordinator::{
     Coordinator, CoordinatorError, CoordinatorSnapshot, ManagedOwner, ManagedState, PlanReceipt,
     RetirementEvidence, StationaryEvidence,
+};
+pub use execution::{
+    ArrivalEvidence, ExecutionCoordinator, ExecutionError, ExecutionSnapshot, ExecutionState,
+    FaultReason, Grant, LastKnownState, LiveLocks, LiveResourceConflict, RecoveryEvidence,
+    deadlock_candidates,
 };
 pub use ledger::{
     Claim, CommitError, CommitReceipt, Conflict, Ledger, NewClaim, OwnerLoad, Provenance,

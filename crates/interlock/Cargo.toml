@@ -19,6 +19,11 @@ name = "resource_schedule"
 path = "../../examples/resource_schedule.rs"
 required-features = ["std"]
 
+[[example]]
+name = "delayed_execution"
+path = "../../examples/delayed_execution.rs"
+required-features = ["std"]
+
 [[bench]]
 name = "sparse_time"
 path = "../../benches/sparse_time.rs"

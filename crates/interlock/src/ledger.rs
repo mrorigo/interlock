@@ -236,7 +236,7 @@ impl core::fmt::Display for SafeIntervalError {
 impl std::error::Error for SafeIntervalError {}
 
 /// A mutable, single-authority reservation ledger.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Ledger {
     domain: DomainId,
     catalog: ResourceCatalog,

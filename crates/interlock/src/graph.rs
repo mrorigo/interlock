@@ -126,6 +126,7 @@ impl std::error::Error for GraphError {}
 pub struct Graph {
     domain: DomainId,
     version: GraphVersion,
+    catalog: ResourceCatalog,
     nodes: BTreeMap<NodeId, Node>,
     edges: BTreeMap<EdgeId, Edge>,
     outgoing: BTreeMap<NodeId, Vec<EdgeId>>,
@@ -191,6 +192,7 @@ impl Graph {
         Ok(Self {
             domain,
             version,
+            catalog: catalog.clone(),
             nodes: node_map,
             edges: edge_map,
             outgoing,
@@ -215,6 +217,12 @@ impl Graph {
     #[must_use]
     pub const fn limits(&self) -> ModelLimits {
         self.limits
+    }
+
+    /// Returns the validated resource catalog used by this graph.
+    #[must_use]
+    pub const fn catalog(&self) -> &ResourceCatalog {
+        &self.catalog
     }
 
     /// Returns a node by ID.

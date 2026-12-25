@@ -141,3 +141,40 @@ the exact canonical `claims`, and every `stats` counter including
 applies operations in order, and compares each expected revision and batch
 decision. A mismatch exits 5. `tests/fixtures/stage4_replay.json` is the golden
 trace for the alternate-order batch example.
+
+## In-process execution authority
+
+The Rust API exposes `ExecutionCoordinator`, which owns a `Coordinator` and a
+separate live lock gate. It does not expose mutable access to either authority.
+Register owners through the combined authority so the managed indefinite hold
+and live node lock are installed together. Use `snapshot()` for the source
+token and gate revision required by mutating operations.
+
+`authorize_step(owner, plan_id, step_index, now)` accepts only the current
+managed plan's exact next step at its scheduled departure tick. It replaces the
+owner's stationary lock with the graph's complete effective edge demand,
+including both endpoint holds. A conflict reports overloaded resources and
+the distinct contributing owners. Failed authorization consumes neither a
+grant ID nor a gate revision.
+
+`confirm_arrival` requires exact owner, grant, plan, step, edge and destination
+identity, an observation at or after grant issuance, and an explicit assertion
+that the prior edge envelope is clear. It replaces edge locks with the
+destination hold. The observation can precede the planned arrival tick when
+physical arrival is confirmed early; the next step still requires its exact
+scheduled departure. Late arrival keeps all locks until valid evidence arrives.
+
+Quarantine keeps the current locks and blocks grants. `recover` requires
+explicit clearance plus either a stationary node assertion or an out-of-domain
+assertion. Recovery updates the coordinator and gate atomically and fences old
+plan and grant identities. Retirement permanently tombstones the owner ID.
+`deadlock_candidates` reports sorted cyclic strongly connected components; a
+cycle is a diagnostic candidate, not proof of deadlock, and does not remove
+locks.
+
+This authority is process-local and in-memory. On process loss, stop issuing
+grants and reconstruct potentially occupied resources from trusted external
+evidence before resuming. It does not provide persistence, distributed grant
+fencing, authenticated evidence, physical safety, or crash recovery. See
+`cargo run -p interlock --example delayed_execution` for a delayed-arrival
+walkthrough.
