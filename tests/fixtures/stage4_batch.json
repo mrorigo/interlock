@@ -1,0 +1,42 @@
+{
+  "scenario_kind": "batch",
+  "schema_version": 1,
+  "domain": "2",
+  "graph_version": "1",
+  "resources": [
+    {"id":"10","capacity":1},
+    {"id":"20","capacity":1},
+    {"id":"30","capacity":1},
+    {"id":"40","capacity":1},
+    {"id":"50","capacity":1}
+  ],
+  "nodes": [
+    {"id":"1","hold":[{"resource":"10","units":1}]},
+    {"id":"2","hold":[{"resource":"20","units":1}]},
+    {"id":"3","hold":[{"resource":"30","units":1}]}
+  ],
+  "edges": [
+    {"id":"7","from":"1","to":"2","duration":"1","transit":[{"resource":"40","units":1}]},
+    {"id":"8","from":"2","to":"1","duration":"1","transit":[{"resource":"40","units":1}]},
+    {"id":"9","from":"2","to":"3","duration":"1","transit":[{"resource":"50","units":1}]}
+  ],
+  "claims": [],
+  "stationary": [
+    {"owner":"1","node":"1","since":"0"},
+    {"owner":"2","node":"2","since":"0"}
+  ],
+  "requests": [
+    {
+      "priority":"10",
+      "request":{"id":"101","owner":"1","start":"1","goal":"2","start_at":"0","latest_arrival":"10","allowed_nodes":null,"allowed_edges":["7"],"budget":{"queue_pops":"100","successor_examinations":"1000","boundary_examinations":"1000"}},
+      "evidence":{"owner":"1","node":"1","observed_at":"0"}
+    },
+    {
+      "priority":"0",
+      "request":{"id":"102","owner":"2","start":"2","goal":"3","start_at":"0","latest_arrival":"10","allowed_nodes":null,"allowed_edges":["9"],"budget":{"queue_pops":"100","successor_examinations":"1000","boundary_examinations":"1000"}},
+      "evidence":{"owner":"2","node":"2","observed_at":"0"}
+    }
+  ],
+  "budget":{"queue_pops":"1000","successor_examinations":"10000","boundary_examinations":"10000"},
+  "alternate_orders":[["2","1"]]
+}

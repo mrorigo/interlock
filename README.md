@@ -11,14 +11,17 @@ kernel provides checked interval and resource types, immutable snapshots,
 atomic ledger transactions, capacity conflict witnesses, and safe interval
 queries. Stage 2 adds validated graphs, deterministic SIPP, an independent plan
 verifier, and the version 1 single-plan JSON CLI. Managed coordination, batch
-planning, replay, and the execution gate remain planned work. Stage 3 adds the
-managed coordinator for registered stationary owners, atomic plan replacement,
-explicit retirement, and restricted external block changes.
+planning, and replay are available. Stage 3 added the managed coordinator for
+registered stationary owners, atomic plan replacement, explicit retirement,
+and restricted external block changes. Stage 4 adds prioritized batch planning
+with temporary holds, shared work budgets, explicit alternate orders, atomic
+commit, and semantic replay traces.
 
 ## Workspace
 
 - `crates/interlock`: library, designed for `no_std + alloc`.
-- `crates/interlock-cli`: standard-library JSON `validate` and `plan` commands.
+- `crates/interlock-cli`: standard-library JSON `validate`, `plan`, `batch`, and
+  `replay` commands.
 - `tests/fixtures`: versioned JSON scenarios and expected canonical results.
 - `examples`: runnable integration examples added as capabilities are delivered.
 

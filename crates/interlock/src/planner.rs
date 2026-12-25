@@ -45,6 +45,19 @@ pub struct SearchStats {
     pub generated_labels: u64,
     /// Maximum queue length observed after an insertion.
     pub peak_heap_length: u64,
+    /// Exact work dimension that blocked the next required operation.
+    pub exhausted_budget: Option<SearchWorkKind>,
+}
+
+/// Kind of deterministic planner work limit that prevented completion.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SearchWorkKind {
+    /// The next heap pop exceeded its limit.
+    QueuePops,
+    /// The next edge or interval examination exceeded its limit.
+    SuccessorExaminations,
+    /// The next safe-interval boundary examination exceeded its limit.
+    BoundaryExaminations,
 }
 
 /// One timed graph transition in a plan.
@@ -267,6 +280,7 @@ pub fn plan(
     let intervals = match context.node_intervals(request.start)? {
         CacheResult::Ready(intervals) => intervals,
         CacheResult::BudgetExhausted => {
+            context.stats.exhausted_budget = Some(SearchWorkKind::BoundaryExaminations);
             return Ok(PlanOutcome::BudgetExhausted {
                 stats: context.stats,
             });
@@ -305,6 +319,7 @@ pub fn plan(
 
     while !queue.is_empty() {
         if context.stats.queue_pops == request.budget.queue_pops {
+            context.stats.exhausted_budget = Some(SearchWorkKind::QueuePops);
             return Ok(PlanOutcome::BudgetExhausted {
                 stats: context.stats,
             });
@@ -344,6 +359,7 @@ pub fn plan(
             let destination_intervals = match context.node_intervals(edge.to)? {
                 CacheResult::Ready(intervals) => intervals,
                 CacheResult::BudgetExhausted => {
+                    context.stats.exhausted_budget = Some(SearchWorkKind::BoundaryExaminations);
                     return Ok(PlanOutcome::BudgetExhausted {
                         stats: context.stats,
                     });
@@ -352,6 +368,7 @@ pub fn plan(
             let edge_intervals = match context.edge_intervals(edge.id)? {
                 CacheResult::Ready(intervals) => intervals,
                 CacheResult::BudgetExhausted => {
+                    context.stats.exhausted_budget = Some(SearchWorkKind::BoundaryExaminations);
                     return Ok(PlanOutcome::BudgetExhausted {
                         stats: context.stats,
                     });
@@ -362,6 +379,7 @@ pub fn plan(
                 destination_intervals.iter().copied().enumerate()
             {
                 if !context.consume_successor()? {
+                    context.stats.exhausted_budget = Some(SearchWorkKind::SuccessorExaminations);
                     return Ok(PlanOutcome::BudgetExhausted {
                         stats: context.stats,
                     });
@@ -369,6 +387,8 @@ pub fn plan(
                 let mut best = None;
                 for edge_interval in edge_intervals.iter().copied() {
                     if !context.consume_successor()? {
+                        context.stats.exhausted_budget =
+                            Some(SearchWorkKind::SuccessorExaminations);
                         return Ok(PlanOutcome::BudgetExhausted {
                             stats: context.stats,
                         });

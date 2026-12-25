@@ -5,9 +5,17 @@ use crate::graph::{Graph, GraphError};
 use crate::ledger::{
     CommitError, CommitReceipt, Ledger, NewClaim, Provenance, Snapshot, SnapshotToken, Transaction,
 };
-use crate::planner::{self, Plan, PlanOutcome, PlanRequest, PlanValidationError};
+use crate::multi::{
+    BatchAttempt, BatchBudget, BatchBudgetKind, BatchFailure, BatchFailureCause, BatchOutcome,
+    BatchProposal, BatchReceipt, BatchRequest, BatchRequestWork, BatchStats, CommittedBatchPlan,
+    ProposedPlan,
+};
+use crate::planner::{
+    self, Plan, PlanOutcome, PlanRequest, PlanValidationError, SearchBudget, SearchStats,
+    SearchWorkKind,
+};
 use crate::time::Interval;
-use crate::{ClaimId, DomainId, NodeId, OwnerId, PlanId, Revision, Tick};
+use crate::{ClaimId, DomainId, NodeId, OwnerId, PlanId, RequestId, Revision, Tick};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
@@ -231,6 +239,380 @@ impl Coordinator {
         evidence: StationaryEvidence,
     ) -> Result<PlanOutcome, CoordinatorError> {
         self.snapshot().propose(request, evidence)
+    }
+
+    /// Plans a prioritized batch against private temporary holds and one shared
+    /// deterministic work budget. No authority IDs or revisions are consumed.
+    pub fn propose_batch(
+        &self,
+        requests: &[BatchRequest],
+        budget: BatchBudget,
+        alternate_orders: &[Vec<OwnerId>],
+    ) -> Result<BatchOutcome, CoordinatorError> {
+        if requests.is_empty() {
+            return Err(CoordinatorError::EmptyBatch);
+        }
+        if requests.len() as u64 > self.graph.limits().batch_owners {
+            return Err(CoordinatorError::BatchOwnerLimit);
+        }
+        if alternate_orders.len() as u64 > self.graph.limits().batch_owners {
+            return Err(CoordinatorError::AlternateOrderLimit);
+        }
+
+        let mut participants = requests.to_vec();
+        participants.sort_by_key(|item| (item.request.owner, item.request.id));
+        let planning_tick = participants[0].request.start_at;
+        let mut owners = BTreeSet::new();
+        let mut request_ids = BTreeSet::new();
+        let mut records = BTreeMap::<OwnerId, ManagedOwner>::new();
+        for participant in &participants {
+            let owner = participant.request.owner;
+            if !owners.insert(owner) {
+                return Err(CoordinatorError::DuplicateBatchOwner(owner));
+            }
+            if !request_ids.insert(participant.request.id) {
+                return Err(CoordinatorError::DuplicateBatchRequest(
+                    participant.request.id,
+                ));
+            }
+            if participant.request.start_at != planning_tick {
+                return Err(CoordinatorError::MixedPlanningTick);
+            }
+            let record = self
+                .owners
+                .get(&owner)
+                .cloned()
+                .ok_or(CoordinatorError::OwnerNotRegistered(owner))?;
+            validate_evidence(
+                &self.graph,
+                &record,
+                &participant.request,
+                participant.evidence,
+            )?;
+            records.insert(owner, record);
+        }
+
+        let mut ranked = participants.iter().collect::<Vec<_>>();
+        ranked.sort_by(|left, right| {
+            right
+                .priority
+                .cmp(&left.priority)
+                .then_with(|| left.request.owner.cmp(&right.request.owner))
+                .then_with(|| left.request.id.cmp(&right.request.id))
+        });
+        let baseline = ranked
+            .iter()
+            .map(|item| item.request.owner)
+            .collect::<Vec<_>>();
+        validate_alternate_orders(
+            &baseline,
+            alternate_orders,
+            self.graph.limits().batch_owners,
+        )?;
+
+        let base = self.ledger.snapshot();
+        let removals = participants
+            .iter()
+            .flat_map(|item| records[&item.request.owner].claim_ids.iter().copied())
+            .collect::<Vec<_>>();
+        let mut temporary_claims = Vec::new();
+        for participant in &participants {
+            let node = self
+                .graph
+                .node(participant.evidence.node)
+                .ok_or(CoordinatorError::InvalidStationaryEvidence)?;
+            temporary_claims.extend(hold_claims(
+                participant.request.owner,
+                &node.hold,
+                planning_tick,
+                Provenance::ManagedHold,
+            ));
+        }
+        let initial_draft = match base.overlay(&removals, &temporary_claims) {
+            Ok(draft) => draft,
+            Err(CommitError::CapacityConflict(conflict)) => {
+                return Ok(BatchOutcome::InitialOccupancyConflict {
+                    conflict,
+                    stats: BatchStats::default(),
+                });
+            }
+            Err(error) => return Err(CoordinatorError::Ledger(error)),
+        };
+
+        let mut orders = Vec::with_capacity(alternate_orders.len().saturating_add(1));
+        orders.push(baseline);
+        orders.extend(alternate_orders.iter().cloned());
+        let by_owner = participants
+            .iter()
+            .map(|item| (item.request.owner, item))
+            .collect::<BTreeMap<_, _>>();
+        let mut stats = BatchStats::default();
+
+        for (attempt_index, order) in orders.iter().enumerate() {
+            let mut draft = initial_draft.clone();
+            let mut proposed = Vec::with_capacity(participants.len());
+            let mut attempt_failure = None;
+            for owner in order {
+                let participant = by_owner[owner];
+                let temporary_ids = draft
+                    .claims()
+                    .filter(|claim| {
+                        claim.owner == *owner && claim.provenance == Provenance::ManagedHold
+                    })
+                    .map(|claim| claim.id)
+                    .collect::<Vec<_>>();
+                let search_view = draft
+                    .overlay(&temporary_ids, &[])
+                    .map_err(CoordinatorError::Ledger)?;
+                let request_budget = component_min(
+                    participant.request.budget,
+                    remaining_budget(budget, stats.total)?,
+                );
+                let mut request = participant.request.clone();
+                request.budget = request_budget;
+                let outcome = planner::plan(&self.graph, &search_view, &request)
+                    .map_err(CoordinatorError::Planner)?;
+                let search_stats = match &outcome {
+                    PlanOutcome::Found { stats, .. }
+                    | PlanOutcome::NoPlanWithinHorizon { stats }
+                    | PlanOutcome::BudgetExhausted { stats } => *stats,
+                };
+                add_stats(&mut stats.total, search_stats)?;
+                stats.requests.push(BatchRequestWork {
+                    owner: *owner,
+                    request_id: participant.request.id,
+                    attempt_index,
+                    stats: search_stats,
+                });
+                match outcome {
+                    PlanOutcome::Found { plan, .. } => {
+                        let claims =
+                            planner::verify_plan(&self.graph, &search_view, &request, &plan)
+                                .map_err(CoordinatorError::InvalidPlan)?;
+                        draft = search_view
+                            .overlay(&[], &claims)
+                            .map_err(CoordinatorError::Ledger)?;
+                        proposed.push(ProposedPlan {
+                            participant: participant.clone(),
+                            plan,
+                        });
+                    }
+                    PlanOutcome::NoPlanWithinHorizon { .. } => {
+                        attempt_failure = Some(BatchFailure {
+                            request_id: participant.request.id,
+                            owner: *owner,
+                            cause: BatchFailureCause::NoPlanWithinHorizon,
+                            exhausted_budgets: Vec::new(),
+                        });
+                        break;
+                    }
+                    PlanOutcome::BudgetExhausted {
+                        stats: search_stats,
+                    } => {
+                        let failure = BatchFailure {
+                            request_id: participant.request.id,
+                            owner: *owner,
+                            cause: BatchFailureCause::BudgetExhausted,
+                            exhausted_budgets: search_stats
+                                .exhausted_budget
+                                .map(batch_budget_kind)
+                                .into_iter()
+                                .collect(),
+                        };
+                        stats.attempts.push(BatchAttempt {
+                            order: order.clone(),
+                            failure: Some(failure.clone()),
+                        });
+                        return Ok(BatchOutcome::BudgetExhausted { failure, stats });
+                    }
+                }
+            }
+            stats.attempts.push(BatchAttempt {
+                order: order.clone(),
+                failure: attempt_failure.clone(),
+            });
+            if attempt_failure.is_none() {
+                return Ok(BatchOutcome::Found {
+                    proposal: BatchProposal {
+                        base: base.token(),
+                        graph_version: self.graph.version(),
+                        participants,
+                        planning_order: order.clone(),
+                        plans: proposed,
+                    },
+                    stats,
+                });
+            }
+        }
+        Ok(BatchOutcome::NoBatchFoundWithOrders { stats })
+    }
+
+    /// Revalidates a provisional batch and publishes all plan replacements in
+    /// one revision-checked transaction.
+    pub fn commit_batch(
+        &mut self,
+        proposal: BatchProposal,
+    ) -> Result<BatchReceipt, CoordinatorError> {
+        self.check_token(proposal.base)?;
+        if proposal.graph_version != self.graph.version() {
+            return Err(CoordinatorError::InvalidAlternateOrder);
+        }
+        let owners = proposal
+            .participants
+            .iter()
+            .map(|participant| participant.request.owner)
+            .collect::<BTreeSet<_>>();
+        if proposal.participants.is_empty() || owners.len() != proposal.participants.len() {
+            return Err(CoordinatorError::InvalidAlternateOrder);
+        }
+        validate_order(&owners, &proposal.planning_order)?;
+        if proposal.plans.len() != proposal.participants.len() {
+            return Err(CoordinatorError::InvalidAlternateOrder);
+        }
+        let participants = proposal
+            .participants
+            .iter()
+            .map(|participant| (participant.request.owner, participant))
+            .collect::<BTreeMap<_, _>>();
+        let planning_tick = proposal.participants[0].request.start_at;
+        let mut request_ids = BTreeSet::new();
+        for participant in &proposal.participants {
+            if participant.request.start_at != planning_tick {
+                return Err(CoordinatorError::MixedPlanningTick);
+            }
+            if !request_ids.insert(participant.request.id) {
+                return Err(CoordinatorError::DuplicateBatchRequest(
+                    participant.request.id,
+                ));
+            }
+        }
+        let proposed = proposal
+            .plans
+            .iter()
+            .map(|plan| (plan.participant.request.owner, plan))
+            .collect::<BTreeMap<_, _>>();
+        if proposed.len() != proposal.plans.len()
+            || proposed.keys().copied().collect::<BTreeSet<_>>() != owners
+        {
+            return Err(CoordinatorError::InvalidAlternateOrder);
+        }
+
+        let mut old_records = BTreeMap::new();
+        for participant in &proposal.participants {
+            let owner = participant.request.owner;
+            let record = self
+                .owners
+                .get(&owner)
+                .cloned()
+                .ok_or(CoordinatorError::OwnerNotRegistered(owner))?;
+            validate_evidence(
+                &self.graph,
+                &record,
+                &participant.request,
+                participant.evidence,
+            )?;
+            old_records.insert(owner, record);
+        }
+        let removals = proposal
+            .participants
+            .iter()
+            .flat_map(|participant| {
+                old_records[&participant.request.owner]
+                    .claim_ids
+                    .iter()
+                    .copied()
+            })
+            .collect::<Vec<_>>();
+        let base = self.ledger.snapshot();
+        let replacement_view = base
+            .overlay(&removals, &[])
+            .map_err(CoordinatorError::Ledger)?;
+
+        let first_plan_id = self.next_plan_id.ok_or(CoordinatorError::PlanIdExhausted)?;
+        let last = u128::from(first_plan_id)
+            .checked_add(proposal.planning_order.len() as u128 - 1)
+            .ok_or(CoordinatorError::ArithmeticOverflow)?;
+        if last > u128::from(u64::MAX) {
+            return Err(CoordinatorError::PlanIdExhausted);
+        }
+        let mut claims_to_add = Vec::new();
+        let mut assigned = Vec::with_capacity(proposal.plans.len());
+        let mut claims_by_owner = BTreeMap::<OwnerId, Vec<ClaimId>>::new();
+        for (index, owner) in proposal.planning_order.iter().enumerate() {
+            let proposed_plan = proposed[owner];
+            let participant = participants[owner];
+            if proposed_plan.participant != *participant {
+                return Err(CoordinatorError::InvalidAlternateOrder);
+            }
+            let claims = planner::verify_plan(
+                &self.graph,
+                &replacement_view,
+                &participant.request,
+                &proposed_plan.plan,
+            )
+            .map_err(CoordinatorError::InvalidPlan)?;
+            let offset = u64::try_from(index).map_err(|_| CoordinatorError::ArithmeticOverflow)?;
+            let plan_id = PlanId::new(
+                first_plan_id
+                    .checked_add(offset)
+                    .ok_or(CoordinatorError::PlanIdExhausted)?,
+            );
+            for mut claim in claims {
+                claim.provenance = Provenance::Plan(plan_id);
+                claims_to_add.push(claim);
+            }
+            assigned.push(CommittedBatchPlan {
+                owner: *owner,
+                plan_id,
+                plan: proposed_plan.plan.clone(),
+            });
+        }
+        replacement_view
+            .overlay(&[], &claims_to_add)
+            .map_err(CoordinatorError::Ledger)?;
+        let receipt = self
+            .ledger
+            .try_commit(Transaction {
+                expected: proposal.base,
+                remove: removals,
+                add: claims_to_add,
+            })
+            .map_err(CoordinatorError::Ledger)?;
+        for claim in &receipt.added {
+            if let Provenance::Plan(plan_id) = claim.provenance {
+                if let Some(committed) = assigned.iter().find(|item| item.plan_id == plan_id) {
+                    claims_by_owner
+                        .entry(committed.owner)
+                        .or_default()
+                        .push(claim.id);
+                }
+            }
+        }
+        for committed in &assigned {
+            let proposed_plan = proposed[&committed.owner];
+            self.owners.insert(
+                committed.owner,
+                ManagedOwner {
+                    owner: committed.owner,
+                    claim_ids: claims_by_owner.remove(&committed.owner).unwrap_or_default(),
+                    state: ManagedState::Planned {
+                        plan_id: committed.plan_id,
+                        plan: committed.plan.clone(),
+                        request: proposed_plan.participant.request.clone(),
+                        revision: receipt.current.revision,
+                    },
+                },
+            );
+        }
+        self.next_plan_id = if last < u128::from(u64::MAX) {
+            Some(last as u64 + 1)
+        } else {
+            None
+        };
+        Ok(BatchReceipt {
+            commit: receipt,
+            plans: assigned,
+        })
     }
 
     /// Verifies and atomically replaces an owner's current hold or plan.
@@ -478,6 +860,22 @@ pub enum CoordinatorError {
     Planner(planner::PlannerError),
     /// Proposed route failed independent validation.
     InvalidPlan(PlanValidationError),
+    /// Batch input has no participants.
+    EmptyBatch,
+    /// Participant count exceeds the configured batch owner limit.
+    BatchOwnerLimit,
+    /// An owner occurs more than once in batch input.
+    DuplicateBatchOwner(OwnerId),
+    /// A request ID occurs more than once in batch input.
+    DuplicateBatchRequest(RequestId),
+    /// Participants do not share one planning tick.
+    MixedPlanningTick,
+    /// A supplied alternate order is not a unique full owner permutation.
+    InvalidAlternateOrder,
+    /// The number of caller-supplied alternate orders exceeds the configured bound.
+    AlternateOrderLimit,
+    /// Aggregate work counters or ID allocation arithmetic overflowed.
+    ArithmeticOverflow,
 }
 
 impl core::fmt::Display for CoordinatorError {
@@ -510,6 +908,26 @@ impl core::fmt::Display for CoordinatorError {
             Self::Ledger(error) => write!(formatter, "coordinator ledger error: {error}"),
             Self::Planner(error) => write!(formatter, "coordinator planning error: {error}"),
             Self::InvalidPlan(error) => write!(formatter, "invalid proposed plan: {error}"),
+            Self::EmptyBatch => formatter.write_str("batch must contain at least one request"),
+            Self::BatchOwnerLimit => formatter.write_str("batch owner limit exceeded"),
+            Self::DuplicateBatchOwner(owner) => {
+                write!(formatter, "owner {} occurs twice in batch", owner.get())
+            }
+            Self::DuplicateBatchRequest(request) => {
+                write!(formatter, "request {} occurs twice in batch", request.get())
+            }
+            Self::MixedPlanningTick => {
+                formatter.write_str("all batch requests must use one planning tick")
+            }
+            Self::InvalidAlternateOrder => {
+                formatter.write_str("alternate order must be a unique permutation of batch owners")
+            }
+            Self::AlternateOrderLimit => {
+                formatter.write_str("alternate order count exceeds the configured bound")
+            }
+            Self::ArithmeticOverflow => {
+                formatter.write_str("batch counter or plan ID arithmetic overflowed")
+            }
         }
     }
 }
@@ -595,6 +1013,112 @@ fn hold_claims(
             provenance,
         })
         .collect()
+}
+
+fn validate_alternate_orders(
+    baseline: &[OwnerId],
+    alternates: &[Vec<OwnerId>],
+    maximum: u64,
+) -> Result<(), CoordinatorError> {
+    if alternates.len() as u64 > maximum {
+        return Err(CoordinatorError::AlternateOrderLimit);
+    }
+    let expected = baseline.iter().copied().collect::<BTreeSet<_>>();
+    let mut previous = BTreeSet::<Vec<OwnerId>>::new();
+    previous.insert(baseline.to_vec());
+    for order in alternates {
+        validate_order(&expected, order)?;
+        if !previous.insert(order.clone()) {
+            return Err(CoordinatorError::InvalidAlternateOrder);
+        }
+    }
+    Ok(())
+}
+
+fn validate_order(expected: &BTreeSet<OwnerId>, order: &[OwnerId]) -> Result<(), CoordinatorError> {
+    if order.len() != expected.len() {
+        return Err(CoordinatorError::InvalidAlternateOrder);
+    }
+    let actual = order.iter().copied().collect::<BTreeSet<_>>();
+    if &actual != expected || actual.len() != order.len() {
+        return Err(CoordinatorError::InvalidAlternateOrder);
+    }
+    Ok(())
+}
+
+fn remaining_budget(
+    budget: BatchBudget,
+    total: SearchStats,
+) -> Result<SearchBudget, CoordinatorError> {
+    Ok(SearchBudget {
+        queue_pops: budget
+            .queue_pops
+            .checked_sub(total.queue_pops)
+            .ok_or(CoordinatorError::ArithmeticOverflow)?,
+        successor_examinations: budget
+            .successor_examinations
+            .checked_sub(total.successor_examinations)
+            .ok_or(CoordinatorError::ArithmeticOverflow)?,
+        boundary_examinations: budget
+            .boundary_examinations
+            .checked_sub(total.boundary_examinations)
+            .ok_or(CoordinatorError::ArithmeticOverflow)?,
+    })
+}
+
+fn component_min(left: SearchBudget, right: SearchBudget) -> SearchBudget {
+    SearchBudget {
+        queue_pops: left.queue_pops.min(right.queue_pops),
+        successor_examinations: left
+            .successor_examinations
+            .min(right.successor_examinations),
+        boundary_examinations: left.boundary_examinations.min(right.boundary_examinations),
+    }
+}
+
+fn add_stats(total: &mut SearchStats, next: SearchStats) -> Result<(), CoordinatorError> {
+    total.queue_pops = total
+        .queue_pops
+        .checked_add(next.queue_pops)
+        .ok_or(CoordinatorError::ArithmeticOverflow)?;
+    total.successor_examinations = total
+        .successor_examinations
+        .checked_add(next.successor_examinations)
+        .ok_or(CoordinatorError::ArithmeticOverflow)?;
+    total.boundary_examinations = total
+        .boundary_examinations
+        .checked_add(next.boundary_examinations)
+        .ok_or(CoordinatorError::ArithmeticOverflow)?;
+    total.interval_queries = total
+        .interval_queries
+        .checked_add(next.interval_queries)
+        .ok_or(CoordinatorError::ArithmeticOverflow)?;
+    total.cache_hits = total
+        .cache_hits
+        .checked_add(next.cache_hits)
+        .ok_or(CoordinatorError::ArithmeticOverflow)?;
+    total.cached_intervals = total
+        .cached_intervals
+        .checked_add(next.cached_intervals)
+        .ok_or(CoordinatorError::ArithmeticOverflow)?;
+    total.expanded_states = total
+        .expanded_states
+        .checked_add(next.expanded_states)
+        .ok_or(CoordinatorError::ArithmeticOverflow)?;
+    total.generated_labels = total
+        .generated_labels
+        .checked_add(next.generated_labels)
+        .ok_or(CoordinatorError::ArithmeticOverflow)?;
+    total.peak_heap_length = total.peak_heap_length.max(next.peak_heap_length);
+    Ok(())
+}
+
+fn batch_budget_kind(kind: SearchWorkKind) -> BatchBudgetKind {
+    match kind {
+        SearchWorkKind::QueuePops => BatchBudgetKind::QueuePops,
+        SearchWorkKind::SuccessorExaminations => BatchBudgetKind::SuccessorExaminations,
+        SearchWorkKind::BoundaryExaminations => BatchBudgetKind::BoundaryExaminations,
+    }
 }
 
 #[cfg(test)]
@@ -692,6 +1216,98 @@ mod tests {
         )
         .expect("graph");
         (graph, Ledger::new(DomainId::new(1), catalog))
+    }
+
+    fn setup_m02() -> (Graph, Ledger) {
+        let limits = ModelLimits::default();
+        let catalog = ResourceCatalog::new(
+            [10, 20, 30, 40, 50]
+                .into_iter()
+                .map(|id| ResourceDefinition {
+                    id: ResourceId::new(id),
+                    capacity: NonZeroU32::new(1).expect("one"),
+                }),
+            limits,
+        )
+        .expect("catalog");
+        let demands = |id| {
+            DemandSet::new(
+                vec![Demand {
+                    resource: ResourceId::new(id),
+                    units: NonZeroU32::new(1).expect("one"),
+                }],
+                &catalog,
+                limits,
+            )
+            .expect("demands")
+        };
+        let nodes = vec![
+            Node {
+                id: NodeId::new(1),
+                hold: demands(10),
+            },
+            Node {
+                id: NodeId::new(2),
+                hold: demands(20),
+            },
+            Node {
+                id: NodeId::new(3),
+                hold: demands(30),
+            },
+        ];
+        let edges = vec![
+            Edge {
+                id: EdgeId::new(7),
+                from: NodeId::new(1),
+                to: NodeId::new(2),
+                duration: DurationTicks::new(1).expect("duration"),
+                transit: demands(40),
+            },
+            Edge {
+                id: EdgeId::new(8),
+                from: NodeId::new(2),
+                to: NodeId::new(1),
+                duration: DurationTicks::new(1).expect("duration"),
+                transit: demands(40),
+            },
+            Edge {
+                id: EdgeId::new(9),
+                from: NodeId::new(2),
+                to: NodeId::new(3),
+                duration: DurationTicks::new(1).expect("duration"),
+                transit: demands(50),
+            },
+        ];
+        let graph = Graph::new(
+            DomainId::new(1),
+            GraphVersion::new(1),
+            &catalog,
+            nodes,
+            edges,
+            limits,
+        )
+        .expect("graph");
+        (graph, Ledger::new(DomainId::new(1), catalog))
+    }
+
+    fn batch_request(owner: u64, start: u64, goal: u64, edge: u64, priority: i64) -> BatchRequest {
+        BatchRequest {
+            request: request(owner, start, goal, edge, 0),
+            priority,
+            evidence: StationaryEvidence {
+                owner: OwnerId::new(owner),
+                node: NodeId::new(start),
+                observed_at: Tick::new(0),
+            },
+        }
+    }
+
+    fn batch_budget() -> BatchBudget {
+        BatchBudget {
+            queue_pops: 1_000,
+            successor_examinations: 10_000,
+            boundary_examinations: 10_000,
+        }
     }
 
     fn request(owner: u64, start: u64, goal: u64, edge: u64, at: u64) -> PlanRequest {
@@ -1032,5 +1648,278 @@ mod tests {
             Coordinator::new(graph, ledger).err(),
             Some(CoordinatorError::ManagedClaimViolation(receipt.added[0].id))
         );
+    }
+
+    #[test]
+    fn m02_alternate_order_succeeds_and_commits_once() {
+        let (graph, ledger) = setup_m02();
+        let mut coordinator = Coordinator::new(graph, ledger).expect("coordinator");
+        let token = coordinator.snapshot().token();
+        coordinator
+            .register(token, batch_request(1, 1, 1, 7, 0).evidence)
+            .expect("register A");
+        let token = coordinator.snapshot().token();
+        coordinator
+            .register(token, batch_request(2, 2, 2, 9, 0).evidence)
+            .expect("register B");
+        let participants = vec![batch_request(1, 1, 2, 7, 10), batch_request(2, 2, 3, 9, 0)];
+        let before = coordinator.snapshot();
+        let outcome = coordinator
+            .propose_batch(
+                &participants,
+                batch_budget(),
+                &[vec![OwnerId::new(2), OwnerId::new(1)]],
+            )
+            .expect("batch proposal");
+        let BatchOutcome::Found { proposal, stats } = outcome else {
+            panic!("expected a complete alternate order")
+        };
+        assert_eq!(stats.attempts.len(), 2);
+        assert!(stats.attempts[0].failure.is_some());
+        assert_eq!(
+            proposal.planning_order,
+            vec![OwnerId::new(2), OwnerId::new(1)]
+        );
+        assert_eq!(before.token(), coordinator.snapshot().token());
+        assert_eq!(proposal.plans[0].plan.steps[0].depart, Tick::new(1));
+        assert_eq!(proposal.plans[0].plan.arrival, Tick::new(2));
+        assert_eq!(proposal.plans[1].plan.steps[0].depart, Tick::new(2));
+        assert_eq!(proposal.plans[1].plan.arrival, Tick::new(3));
+        let reversed = coordinator
+            .propose_batch(
+                &participants.iter().cloned().rev().collect::<Vec<_>>(),
+                batch_budget(),
+                &[vec![OwnerId::new(2), OwnerId::new(1)]],
+            )
+            .expect("permuted input");
+        let BatchOutcome::Found {
+            proposal: reversed_proposal,
+            stats: reversed_stats,
+        } = reversed
+        else {
+            panic!("expected permuted proposal")
+        };
+        assert_eq!(proposal, reversed_proposal);
+        assert_eq!(stats, reversed_stats);
+
+        let receipt = coordinator.commit_batch(proposal).expect("atomic commit");
+        assert_eq!(
+            receipt.commit.current.revision.get(),
+            before.token().revision.get() + 1
+        );
+        assert_eq!(receipt.plans[0].owner, OwnerId::new(2));
+        assert_eq!(receipt.plans[0].plan_id, PlanId::new(1));
+        assert_eq!(receipt.plans[1].owner, OwnerId::new(1));
+        assert_eq!(receipt.plans[1].plan_id, PlanId::new(2));
+        assert_eq!(receipt.commit.removed.len(), 2);
+        assert!(!receipt.commit.added.is_empty());
+    }
+
+    #[test]
+    fn m03_failed_batch_and_stale_commit_preserve_authority() {
+        let (graph, ledger) = setup_m02();
+        let mut coordinator = Coordinator::new(graph, ledger).expect("coordinator");
+        let token = coordinator.snapshot().token();
+        coordinator
+            .register(token, batch_request(1, 1, 1, 7, 0).evidence)
+            .expect("A");
+        let token = coordinator.snapshot().token();
+        coordinator
+            .register(token, batch_request(2, 2, 2, 9, 0).evidence)
+            .expect("B");
+        let token = coordinator.snapshot().token();
+        coordinator
+            .add_external_blocks(token, vec![external(99, 30, 0, None)])
+            .expect("block C");
+        let participants = vec![batch_request(1, 1, 2, 7, 10), batch_request(2, 2, 3, 9, 0)];
+        let before = coordinator.snapshot();
+        let result = coordinator
+            .propose_batch(
+                &participants,
+                batch_budget(),
+                &[vec![OwnerId::new(2), OwnerId::new(1)]],
+            )
+            .expect("no plan");
+        assert!(matches!(
+            result,
+            BatchOutcome::NoBatchFoundWithOrders { .. }
+        ));
+        assert_eq!(coordinator.snapshot().token(), before.token());
+        assert_eq!(
+            coordinator.snapshot().owners().collect::<Vec<_>>(),
+            before.owners().collect::<Vec<_>>()
+        );
+
+        let (graph, ledger) = setup_m02();
+        let mut coordinator = Coordinator::new(graph, ledger).expect("coordinator");
+        let token = coordinator.snapshot().token();
+        coordinator
+            .register(token, batch_request(1, 1, 1, 7, 0).evidence)
+            .expect("A");
+        let token = coordinator.snapshot().token();
+        coordinator
+            .register(token, batch_request(2, 2, 2, 9, 0).evidence)
+            .expect("B");
+        let outcome = coordinator
+            .propose_batch(
+                &participants,
+                batch_budget(),
+                &[vec![OwnerId::new(2), OwnerId::new(1)]],
+            )
+            .expect("proposal");
+        let BatchOutcome::Found { proposal, .. } = outcome else {
+            panic!("expected batch")
+        };
+        let token = coordinator.snapshot().token();
+        coordinator
+            .add_external_blocks(token, vec![external(98, 40, 10, Some(11))])
+            .expect("advance revision");
+        let before_commit = coordinator.snapshot();
+        assert!(matches!(
+            coordinator.commit_batch(proposal),
+            Err(CoordinatorError::Ledger(CommitError::StaleRevision { .. }))
+        ));
+        let after_commit = coordinator.snapshot();
+        assert_eq!(before_commit.token(), after_commit.token());
+        assert_eq!(
+            before_commit.owners().collect::<Vec<_>>(),
+            after_commit.owners().collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn m04_initial_occupancy_conflict_and_m05_swap_are_not_global_claims() {
+        let (graph, ledger) = setup();
+        let mut coordinator = Coordinator::new(graph, ledger).expect("coordinator");
+        let token = coordinator.snapshot().token();
+        coordinator
+            .register(token, batch_request(1, 1, 1, 7, 0).evidence)
+            .expect("A");
+        let owner1_request = request(1, 1, 2, 7, 0);
+        let owner1_evidence = StationaryEvidence {
+            owner: OwnerId::new(1),
+            node: NodeId::new(1),
+            observed_at: Tick::new(0),
+        };
+        let PlanOutcome::Found { plan, .. } = coordinator
+            .propose(&owner1_request, owner1_evidence)
+            .expect("plan")
+        else {
+            panic!("plan")
+        };
+        coordinator
+            .commit_plan(&owner1_request, owner1_evidence, plan)
+            .expect("commit plan");
+        let token = coordinator.snapshot().token();
+        coordinator
+            .add_external_blocks(token, vec![external(90, 10, 5, None)])
+            .expect("block node A after old plan leaves");
+        let owner2_evidence = StationaryEvidence {
+            owner: OwnerId::new(2),
+            node: NodeId::new(3),
+            observed_at: Tick::new(5),
+        };
+        let token = coordinator.snapshot().token();
+        coordinator
+            .register(
+                token,
+                StationaryEvidence {
+                    owner: OwnerId::new(2),
+                    node: NodeId::new(3),
+                    observed_at: Tick::new(0),
+                },
+            )
+            .expect("register C");
+        let requests = vec![
+            BatchRequest {
+                request: request(1, 1, 2, 7, 5),
+                priority: 1,
+                evidence: StationaryEvidence {
+                    owner: OwnerId::new(1),
+                    node: NodeId::new(1),
+                    observed_at: Tick::new(5),
+                },
+            },
+            BatchRequest {
+                request: request(2, 3, 3, 10, 5),
+                priority: 0,
+                evidence: owner2_evidence,
+            },
+        ];
+        assert!(matches!(
+            coordinator.propose_batch(&requests, batch_budget(), &[]),
+            Ok(BatchOutcome::InitialOccupancyConflict { .. })
+        ));
+
+        let (graph, ledger) = setup_m02();
+        let mut coordinator = Coordinator::new(graph, ledger).expect("coordinator");
+        let token = coordinator.snapshot().token();
+        coordinator
+            .register(token, batch_request(1, 1, 1, 7, 0).evidence)
+            .expect("A");
+        let token = coordinator.snapshot().token();
+        coordinator
+            .register(token, batch_request(2, 2, 2, 9, 0).evidence)
+            .expect("B");
+        let swap = vec![batch_request(1, 1, 2, 7, 0), batch_request(2, 2, 1, 8, 0)];
+        let outcome = coordinator
+            .propose_batch(
+                &swap,
+                batch_budget(),
+                &[vec![OwnerId::new(2), OwnerId::new(1)]],
+            )
+            .expect("bounded orders");
+        let BatchOutcome::NoBatchFoundWithOrders { stats } = outcome else {
+            panic!("expected both orders to fail")
+        };
+        assert_eq!(stats.attempts.len(), 2);
+        assert!(stats.attempts.iter().all(|attempt| {
+            attempt
+                .failure
+                .as_ref()
+                .is_some_and(|failure| failure.cause == BatchFailureCause::NoPlanWithinHorizon)
+        }));
+        assert_eq!(coordinator.snapshot().token().revision.get(), 2);
+    }
+
+    #[test]
+    fn m06_alternate_orders_share_one_global_budget() {
+        let (graph, ledger) = setup_m02();
+        let mut coordinator = Coordinator::new(graph, ledger).expect("coordinator");
+        let token = coordinator.snapshot().token();
+        coordinator
+            .register(token, batch_request(1, 1, 1, 7, 0).evidence)
+            .expect("A");
+        let token = coordinator.snapshot().token();
+        coordinator
+            .register(token, batch_request(2, 2, 2, 9, 0).evidence)
+            .expect("B");
+        let participants = vec![batch_request(1, 1, 2, 7, 10), batch_request(2, 2, 3, 9, 0)];
+        let alternate = [vec![OwnerId::new(2), OwnerId::new(1)]];
+        let complete = coordinator
+            .propose_batch(&participants, batch_budget(), &alternate)
+            .expect("complete query");
+        let BatchOutcome::Found {
+            stats: complete_stats,
+            ..
+        } = complete
+        else {
+            panic!("expected one successful ordering")
+        };
+        let bounded = BatchBudget {
+            queue_pops: complete_stats.total.queue_pops.saturating_sub(1),
+            successor_examinations: complete_stats.total.successor_examinations,
+            boundary_examinations: complete_stats.total.boundary_examinations,
+        };
+        let before = coordinator.snapshot();
+        let result = coordinator
+            .propose_batch(&participants, bounded, &alternate)
+            .expect("bounded query");
+        let BatchOutcome::BudgetExhausted { failure, stats } = result else {
+            unreachable!()
+        };
+        assert_eq!(failure.exhausted_budgets, vec![BatchBudgetKind::QueuePops]);
+        assert_eq!(stats.attempts.len(), 2);
+        assert_eq!(before.token(), coordinator.snapshot().token());
     }
 }

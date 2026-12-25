@@ -28,6 +28,11 @@ pub use ledger::{
     Claim, CommitError, CommitReceipt, Conflict, Ledger, NewClaim, OwnerLoad, Provenance,
     SafeIntervalError, Snapshot, SnapshotToken, Transaction,
 };
+pub use multi::{
+    BatchAttempt, BatchBudget, BatchBudgetKind, BatchFailure, BatchFailureCause, BatchOutcome,
+    BatchProposal, BatchReceipt, BatchRequest, BatchRequestWork, BatchStats, CommittedBatchPlan,
+    ProposedPlan,
+};
 pub use resource::{Demand, DemandSet, ResourceCatalog, ResourceDefinition};
 pub use time::{DurationTicks, End, Interval, TimeError};
 pub use types::{

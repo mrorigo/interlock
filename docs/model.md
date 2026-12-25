@@ -58,15 +58,15 @@ For `result: "found"`, the result includes the exact source token, arrival, orde
 {"schema_version":1,"decision_version":1,"result":"found",
  "source":{"domain":"1","revision":"0","graph_version":"1"},
  "arrival":"4","steps":[{"edge":"7","depart":"1","arrive":"4"}],
- "claims":[{"owner":"1","resource":"10","units":1,"start":"0","end":"1"},
- {"owner":"1","resource":"10","units":1,"start":"1","end":"4"},
- {"owner":"1","resource":"20","units":1,"start":"1","end":"4"},
- {"owner":"1","resource":"20","units":1,"start":"4","end":null},
- {"owner":"1","resource":"30","units":1,"start":"1","end":"4"}],
+ "claims":[{"id":null,"owner":"1","resource":"10","units":1,"start":"0","end":"1"},
+ {"id":null,"owner":"1","resource":"10","units":1,"start":"1","end":"4"},
+ {"id":null,"owner":"1","resource":"20","units":1,"start":"1","end":"4"},
+ {"id":null,"owner":"1","resource":"20","units":1,"start":"4","end":null},
+ {"id":null,"owner":"1","resource":"30","units":1,"start":"1","end":"4"}],
  "stats":{"queue_pops":"2","successor_examinations":"2",
  "boundary_examinations":"5","interval_queries":"3","cache_hits":"0",
  "expanded_states":"1","generated_labels":"2","peak_heap_length":"1",
- "cached_intervals":"3"},"error":null}
+ "cached_intervals":"3","exhausted_budget":null},"error":null}
 ```
 
 The exact counter values depend on the input graph and reservation boundaries. The example's route semantics are normative; use the checked-in fixture output to pin the canonical ordering and counters for a concrete executable example.
@@ -77,5 +77,67 @@ For no route, `result` is `"no_plan"`; for deterministic work exhaustion it is `
 
 - `interlock validate scenario.json`: 0 valid input, 4 malformed input or I/O.
 - `interlock plan scenario.json`: 0 found, 2 no plan, 3 budget exhausted, 4 malformed input or I/O, 5 invariant failure.
+- `interlock batch scenario.json`: 0 atomically committed batch, 2 initial conflict or no attempted order found a batch, 3 shared budget exhausted, 4 malformed input, 5 commit invariant failure.
+- `interlock replay trace.json`: 0 every expected semantic decision matched, 4 invalid trace, 5 decision or revision mismatch.
 
-Human-readable command-line and I/O diagnostics go to stderr. Parsed scenarios that fail domain validation also emit the structured `invalid_input` result on stdout. Batch and replay are later-stage commands and are not part of this schema's current CLI surface.
+Human-readable command-line and I/O diagnostics go to stderr. Parsed scenarios
+that fail domain validation also emit structured `invalid_input` JSON on stdout.
+
+## Batch scenario version 1
+
+`interlock batch` requires `"scenario_kind":"batch"` and the common graph,
+resource, and `claims` fields above. Its remaining fields are:
+
+```json
+{
+  "stationary":[{"owner":"1","node":"1","since":"0"}],
+  "requests":[{
+    "priority":"10",
+    "request": {"id":"101","owner":"1","start":"1","goal":"2",
+      "start_at":"0","latest_arrival":"20","allowed_nodes":null,
+      "allowed_edges":null,
+      "budget":{"queue_pops":"1000","successor_examinations":"10000",
+                 "boundary_examinations":"10000"}},
+    "evidence":{"owner":"1","node":"1","observed_at":"0"}
+  }],
+  "budget":{"queue_pops":"10000","successor_examinations":"100000",
+             "boundary_examinations":"100000"},
+  "alternate_orders":null
+}
+```
+
+`stationary` declares the initial managed holds. The CLI registers entries in
+ascending owner ID order, then requires each request's evidence to match its
+registered owner, node, and planning tick. Requests have unique owners and IDs
+and share one `start_at`. Priority is a canonical signed decimal string; higher
+values run first, then owner and request IDs break ties. The global budget is
+shared across all requests and alternate orders. `alternate_orders` is null or
+an ordered list of complete owner permutations; the baseline priority order is
+always attempted first. The checked-in `tests/fixtures/stage4_batch.json`
+shows the order-dependent M02 example.
+
+A successful batch result contains its base token, committed token, winning
+order, managed plan IDs, timed routes, canonical installed claims with assigned
+claim IDs, attempts, and aggregate work counters. The CLI uses an in-memory coordinator; it does not
+persist authority state between invocations. `no_batch_found_with_orders` is
+limited to the supplied orders and model. It does not claim joint infeasibility.
+
+## Replay trace version 1
+
+`interlock replay` requires `"scenario_kind":"replay"` and the common graph,
+resource, and initial `claims` fields. `operations` is an explicit ordered
+array. Version 1 accepts:
+
+- `{"kind":"register","owner":"1","node":"1","since":"0",
+  "expected_revision":"1"}` to register a stationary owner.
+- `{"kind":"external_block","claim":{...claim fields...},
+  "expected_revision":"2"}` to install one external reservation.
+- `{"kind":"batch","requests":[...],"budget":{...},
+  "alternate_orders":[...],"expected":{...}}` to run and commit a batch.
+
+The batch expectation records `result`, `revision`, `planning_order`, `arrivals`,
+the exact canonical `claims`, and every `stats` counter including
+`exhausted_budget`. The replay runner rebuilds one in-memory coordinator,
+applies operations in order, and compares each expected revision and batch
+decision. A mismatch exits 5. `tests/fixtures/stage4_replay.json` is the golden
+trace for the alternate-order batch example.

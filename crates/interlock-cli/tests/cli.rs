@@ -11,6 +11,20 @@ fn fixture() -> String {
     )
 }
 
+fn batch_fixture() -> String {
+    format!(
+        "{}/../../tests/fixtures/stage4_batch.json",
+        env!("CARGO_MANIFEST_DIR")
+    )
+}
+
+fn replay_fixture() -> String {
+    format!(
+        "{}/../../tests/fixtures/stage4_replay.json",
+        env!("CARGO_MANIFEST_DIR")
+    )
+}
+
 #[test]
 fn plan_emits_documented_json_and_exit_code() {
     let output = Command::new(env!("CARGO_BIN_EXE_interlock"))
@@ -55,4 +69,34 @@ fn validation_rejects_noncanonical_numbers_and_unknown_fields() {
     let result: serde_json::Value =
         serde_json::from_slice(&output.stdout).expect("structured error");
     assert_eq!(result["result"], "invalid_input");
+}
+
+#[test]
+fn batch_runs_alternate_order_and_commits_one_revision() {
+    let output = Command::new(env!("CARGO_BIN_EXE_interlock"))
+        .args(["batch", &batch_fixture()])
+        .output()
+        .expect("run CLI");
+    assert_eq!(output.status.code(), Some(0));
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout).expect("JSON result");
+    assert_eq!(result["result"], "found");
+    assert_eq!(result["planning_order"][0], "2");
+    assert_eq!(result["planning_order"][1], "1");
+    assert_eq!(result["source"]["revision"], "2");
+    assert_eq!(result["committed"]["revision"], "3");
+    assert_eq!(result["plans"].as_array().expect("plans").len(), 2);
+    assert_eq!(result["attempts"].as_array().expect("attempts").len(), 2);
+}
+
+#[test]
+fn replay_checks_ordered_batch_decision_and_revision() {
+    let output = Command::new(env!("CARGO_BIN_EXE_interlock"))
+        .args(["replay", &replay_fixture()])
+        .output()
+        .expect("run CLI");
+    assert_eq!(output.status.code(), Some(0));
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout).expect("JSON result");
+    assert_eq!(result["result"], "replayed");
+    assert_eq!(result["operations"], "3");
+    assert_eq!(result["final_source"]["revision"], "3");
 }
