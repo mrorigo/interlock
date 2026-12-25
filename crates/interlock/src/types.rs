@@ -73,6 +73,22 @@ id_type!(
     GraphVersion
 );
 id_type!(
+    /// Identifies one immutable temporal model profile.
+    ProfileId
+);
+id_type!(
+    /// Identifies one temporal model implementation version.
+    ModelVersion
+);
+id_type!(
+    /// Identifies one immutable model configuration.
+    ConfigurationId
+);
+id_type!(
+    /// Identifies one canonical temporal model entry.
+    ModelEntryId
+);
+id_type!(
     /// Identifies a ledger revision.
     Revision
 );

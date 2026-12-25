@@ -14,6 +14,7 @@ pub mod diagnostics;
 pub mod execution;
 pub mod graph;
 pub mod ledger;
+pub mod model;
 pub mod multi;
 pub mod planner;
 pub mod resource;
@@ -35,6 +36,12 @@ pub use ledger::{
     Claim, CommitError, CommitReceipt, Conflict, Ledger, NewClaim, OwnerLoad, Provenance,
     SafeIntervalError, Snapshot, SnapshotToken, Transaction,
 };
+pub use model::{
+    ConstraintModel, DeparturePartition, IdentityModel, ModelBudget, ModelEntry, ModelErrorKind,
+    ModelIdentity, ModelOperation, ModelOutcome, ModelSpan, ModelWindow, ModelWork, Phase,
+    ScriptedModel, SpanKind, StationaryPartition, certified_windows, intersect_departure_windows,
+    validate_departure_partition, validate_stationary_partition,
+};
 pub use multi::{
     BatchAttempt, BatchBudget, BatchBudgetKind, BatchFailure, BatchFailureCause, BatchOutcome,
     BatchProposal, BatchReceipt, BatchRequest, BatchRequestWork, BatchStats, CommittedBatchPlan,
@@ -43,6 +50,7 @@ pub use multi::{
 pub use resource::{Demand, DemandSet, ResourceCatalog, ResourceDefinition};
 pub use time::{DurationTicks, End, Interval, TimeError};
 pub use types::{
-    ClaimId, DECISION_VERSION, DomainId, EdgeId, GrantId, GraphVersion, LimitKind, ModelError,
-    ModelLimits, NodeId, OwnerId, PlanId, RequestId, ResourceId, Revision, Tick,
+    ClaimId, ConfigurationId, DECISION_VERSION, DomainId, EdgeId, GrantId, GraphVersion, LimitKind,
+    ModelEntryId, ModelError, ModelLimits, ModelVersion, NodeId, OwnerId, PlanId, ProfileId,
+    RequestId, ResourceId, Revision, Tick,
 };
