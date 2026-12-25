@@ -10,6 +10,7 @@
 
 extern crate alloc;
 
+pub mod coordinator;
 pub mod diagnostics;
 pub mod graph;
 pub mod ledger;
@@ -19,6 +20,10 @@ pub mod resource;
 pub mod time;
 pub mod types;
 
+pub use coordinator::{
+    Coordinator, CoordinatorError, CoordinatorSnapshot, ManagedOwner, ManagedState, PlanReceipt,
+    RetirementEvidence, StationaryEvidence,
+};
 pub use ledger::{
     Claim, CommitError, CommitReceipt, Conflict, Ledger, NewClaim, OwnerLoad, Provenance,
     SafeIntervalError, Snapshot, SnapshotToken, Transaction,

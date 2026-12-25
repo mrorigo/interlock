@@ -91,3 +91,17 @@ a specification/conformance update.
   avoids presenting a model-size rejection as an incomplete search.
 - **Impact:** A query that reaches the cache limit returns no plan and reports a
   model-limit error; callers can raise the graph's configured limit and retry.
+
+## D008 — coordinator-owned managed holds and external blocks
+
+- **Status:** Accepted for Stage 3
+- **Decision:** The coordinator keeps its ledger private, assigns a distinct
+  `ManagedHold` provenance to stationary holds, assigns `PlanId` provenance to
+  route claims, and rewrites caller additions to `ExternalBlock`. External
+  removal accepts only exact IDs currently marked as external blocks.
+- **Reason:** Registry state and the ledger must publish together, and callers
+  must not be able to remove or forge managed claim ownership through the
+  coordinator API.
+- **Impact:** A generic standalone `Ledger` remains independently available.
+  The coordinator models only current and future commitments; callers retain
+  receipts and observations externally when they need immutable audit history.

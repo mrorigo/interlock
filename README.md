@@ -11,7 +11,9 @@ kernel provides checked interval and resource types, immutable snapshots,
 atomic ledger transactions, capacity conflict witnesses, and safe interval
 queries. Stage 2 adds validated graphs, deterministic SIPP, an independent plan
 verifier, and the version 1 single-plan JSON CLI. Managed coordination, batch
-planning, replay, and the execution gate remain planned work.
+planning, replay, and the execution gate remain planned work. Stage 3 adds the
+managed coordinator for registered stationary owners, atomic plan replacement,
+explicit retirement, and restricted external block changes.
 
 ## Workspace
 
@@ -39,3 +41,8 @@ See [`docs/model.md`](docs/model.md) for the versioned scenario format and CLI
 result contract. The planner is bounded by caller budgets and configured model
 limits; it makes no global infeasibility claim beyond its modeled single-agent
 request and horizon.
+
+The coordinator owns its ledger and graph. Stationary and retirement evidence
+are trusted application assertions, not sensor certificates. Its ledger tracks
+current and future commitments; applications that need immutable history retain
+commit receipts and observations externally.

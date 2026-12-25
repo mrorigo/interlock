@@ -31,6 +31,8 @@ pub enum Provenance {
     Plan(PlanId),
     /// A modeled external block with no privileged behavior.
     ExternalBlock,
+    /// An indefinite hold owned by the managed coordinator registry.
+    ManagedHold,
 }
 
 /// A proposed reservation that has not yet received an authoritative claim ID.
@@ -639,6 +641,52 @@ impl Snapshot {
             &self.catalog,
             &affected,
         ))
+    }
+
+    /// Builds a validated private planning view without publishing a revision.
+    ///
+    /// Claim IDs in the overlay are synthetic and must never be committed. A
+    /// coordinator uses this to plan against an owner's exact replacement set
+    /// while preserving the authoritative source token.
+    pub(crate) fn overlay(
+        &self,
+        remove: &[ClaimId],
+        add: &[NewClaim],
+    ) -> Result<Self, CommitError> {
+        if let Some(conflict) = self.conflict_with(remove, add)? {
+            return Err(CommitError::CapacityConflict(conflict));
+        }
+        let mut removals = remove.to_vec();
+        removals.sort_unstable();
+        let mut claims = self.claims.clone();
+        for id in removals {
+            claims.remove(&id);
+        }
+        let mut additions = add.to_vec();
+        additions.sort_by(canonical_new_claim_order);
+        let mut synthetic_id = u64::MAX;
+        for addition in additions {
+            while claims.contains_key(&ClaimId::new(synthetic_id)) {
+                synthetic_id = synthetic_id
+                    .checked_sub(1)
+                    .ok_or(CommitError::ClaimIdExhausted)?;
+            }
+            claims.insert(
+                ClaimId::new(synthetic_id),
+                Claim::new(ClaimId::new(synthetic_id), addition),
+            );
+            synthetic_id = synthetic_id.saturating_sub(1);
+        }
+        let (by_resource, by_owner) = build_indices(&claims);
+        Ok(Self {
+            domain: self.domain,
+            revision: self.revision,
+            catalog: self.catalog.clone(),
+            claims,
+            by_resource,
+            by_owner,
+            limits: self.limits,
+        })
     }
 
     fn safe_intervals_for_resource(
