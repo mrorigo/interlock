@@ -70,7 +70,7 @@ verification uses a temporary Cargo patch to resolve its `interlock` dependency
 to the sibling workspace crate:
 
 ```sh
-cargo --config 'patch.crates-io.interlock.path="../interlock"' package --offline -p interlock-cli --allow-dirty
+cargo --config 'patch.crates-io.interlock.path="crates/interlock"' package --offline -p interlock-cli --allow-dirty
 ```
 
 This verifies the package archive against the local library source. Publishing
