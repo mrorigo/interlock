@@ -63,8 +63,31 @@ a specification/conformance update.
 
 ## Open implementation notes
 
-- Exact DTO shapes and CLI output fields are intentionally deferred until the
-  Stage 2/4 scenario types are implemented, as required by `SPEC.md` §14.
 - Stage 0 records the shared ID/time scalar wrappers, limit configuration, and
   decision version. Stage 1 adds checked time operations, resource validation,
-  ledger state, and transactional capacity checks.
+  ledger state, and transactional capacity checks. Stage 2 adds graph planning,
+  route verification, and schema version 1 single-plan exchange.
+
+## D006 — standalone provenance for raw planner proposals
+
+- **Status:** Accepted for Stage 2
+- **Decision:** The Stage 2 verifier returns route-derived `NewClaim` values with
+  `Standalone` provenance. Managed plan provenance and stable `PlanId` linkage
+  are assigned by the Stage 3 coordinator when it commits a managed proposal.
+- **Reason:** The raw planner is pure and must not allocate authority-owned IDs
+  or imply that a proposal is already registered as a managed plan.
+- **Impact:** Callers can verify and inspect exact claims before commit. A raw
+  plan remains tied to its source token and graph version and cannot be treated
+  as a managed plan without coordinator validation.
+
+## D007 — request-local cache limit behavior
+
+- **Status:** Accepted for Stage 2
+- **Decision:** Exceeding `cached_intervals_per_search` is a typed model-limit
+  error, while queue, successor, and safe-boundary work limits produce the
+  `BudgetExhausted` outcome with completed counters.
+- **Reason:** Cache size is a configured accepted-model limit; search budgets
+  describe incomplete deterministic work. Keeping those outcomes distinct
+  avoids presenting a model-size rejection as an incomplete search.
+- **Impact:** A query that reaches the cache limit returns no plan and reports a
+  model-limit error; callers can raise the graph's configured limit and retry.

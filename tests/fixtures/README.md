@@ -1,10 +1,13 @@
 # Fixture conventions
 
-Fixtures use the versioned JSON schema described in `docs/SPEC.md` §14. Keep
+Fixtures use the versioned JSON schema documented in `docs/model.md` and
+specified in `docs/SPEC.md` §14. Keep
 input arrays free to appear in arbitrary order; expected outputs use canonical
 ordering. Add the scenario kind, schema version, and expected result alongside
 each fixture. Store deterministic seeds and minimized regressions for generated
 tests here or in the adjacent test module, with a clear link between them.
 
-No executable scenario fixtures are present at Stage 0. Do not treat this
-directory as evidence that CLI parsing or planning is implemented.
+`stage2_minimal.json` is the canonical single-plan CLI smoke fixture. Its
+expected route, claim order, counters, and exit status are asserted by
+`crates/interlock-cli/tests/cli.rs`. Generated SIPP/oracle cases use a fixed
+seed in `crates/interlock/src/planner.rs` and assert earliest arrival.

@@ -166,6 +166,18 @@ pub enum CommitError {
     CapacityConflict(Conflict),
 }
 
+/// A safe-interval query failure, including deterministic boundary-budget exhaustion.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SafeIntervalError {
+    /// The demand set or query model was invalid.
+    Model(ModelError),
+    /// The next distinct resource boundary would exceed the supplied limit.
+    BudgetExceeded {
+        /// Boundaries successfully examined before exhaustion.
+        completed: u64,
+    },
+}
+
 impl core::fmt::Display for CommitError {
     fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
@@ -205,6 +217,21 @@ impl core::fmt::Display for CommitError {
 
 #[cfg(feature = "std")]
 impl std::error::Error for CommitError {}
+
+impl core::fmt::Display for SafeIntervalError {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Model(error) => write!(formatter, "invalid safe-interval query: {error}"),
+            Self::BudgetExceeded { completed } => write!(
+                formatter,
+                "safe-interval boundary budget exhausted after {completed} examinations"
+            ),
+        }
+    }
+}
+
+#[cfg(feature = "std")]
+impl std::error::Error for SafeIntervalError {}
 
 /// A mutable, single-authority reservation ledger.
 #[derive(Debug)]
@@ -465,36 +492,68 @@ impl Snapshot {
         demands: &DemandSet,
         query: Interval,
     ) -> Result<Vec<Interval>, ModelError> {
+        self.safe_intervals_with_boundary_budget(owner, demands, query, u64::MAX)
+            .map(|(intervals, _)| intervals)
+            .map_err(|error| match error {
+                SafeIntervalError::Model(model) => model,
+                SafeIntervalError::BudgetExceeded { .. } => ModelError::CountOverflow,
+            })
+    }
+
+    /// Returns maximal safe intervals and the number of distinct boundaries examined.
+    ///
+    /// Each resource demand is counted independently. The query start and finite
+    /// query end count once per resource, as do earlier boundaries used to
+    /// initialize active owner loads. Cached callers should account zero work
+    /// when reusing an existing result.
+    pub fn safe_intervals_with_boundary_budget(
+        &self,
+        owner: OwnerId,
+        demands: &DemandSet,
+        query: Interval,
+        boundary_limit: u64,
+    ) -> Result<(Vec<Interval>, u64), SafeIntervalError> {
         for demand in demands.as_slice() {
             let Some(resource) = self.catalog.get(demand.resource) else {
-                return Err(ModelError::UnknownResource(demand.resource));
+                return Err(SafeIntervalError::Model(ModelError::UnknownResource(
+                    demand.resource,
+                )));
             };
             if demand.units > resource.capacity {
-                return Err(ModelError::UnitsExceedCapacity {
+                return Err(SafeIntervalError::Model(ModelError::UnitsExceedCapacity {
                     resource: demand.resource,
                     units: demand.units.get(),
                     capacity: resource.capacity.get(),
-                });
+                }));
             }
         }
         if demands.is_empty() {
-            return Ok(alloc::vec![query]);
+            return Ok((alloc::vec![query], 0));
         }
 
         let mut result = alloc::vec![query];
+        let mut completed = 0u64;
         for demand in demands.as_slice() {
             let capacity = self
                 .catalog
                 .get(demand.resource)
-                .ok_or(ModelError::UnknownResource(demand.resource))?
+                .ok_or(SafeIntervalError::Model(ModelError::UnknownResource(
+                    demand.resource,
+                )))?
                 .capacity;
-            let resource_spans = self.safe_intervals_for_resource(owner, *demand, query, capacity);
+            let remaining = boundary_limit - completed;
+            let (resource_spans, examined) = self
+                .safe_intervals_for_resource(owner, *demand, query, capacity, remaining)
+                .map_err(|local_completed| SafeIntervalError::BudgetExceeded {
+                    completed: completed + local_completed,
+                })?;
+            completed += examined;
             result = intersect_interval_lists(&result, &resource_spans);
             if result.is_empty() {
                 break;
             }
         }
-        Ok(result)
+        Ok((result, completed))
     }
 
     /// Finds the earliest start whose fixed-duration occupancy ends by `upper`.
@@ -588,15 +647,27 @@ impl Snapshot {
         demand: Demand,
         query: Interval,
         capacity: NonZeroU32,
-    ) -> Vec<Interval> {
+        boundary_limit: u64,
+    ) -> Result<(Vec<Interval>, u64), u64> {
         let claims = self.claims_for_resource(demand.resource);
         let query_start = query.start();
+        let mut boundaries = BTreeSet::new();
+        boundaries.insert(query_start);
         let mut active = BTreeMap::<OwnerId, BTreeMap<NonZeroU32, usize>>::new();
         let mut events = Vec::new();
         for claim in &claims {
             if !claim.interval.overlaps(query) {
+                if claim.interval.start() < query_start {
+                    boundaries.insert(claim.interval.start());
+                }
+                if let End::Finite(end) = claim.interval.end() {
+                    if end < query_start {
+                        boundaries.insert(end);
+                    }
+                }
                 continue;
             }
+            boundaries.insert(claim.interval.start());
             if claim.interval.contains_tick(query_start) {
                 *active
                     .entry(claim.owner)
@@ -614,6 +685,9 @@ impl Snapshot {
                 });
             }
             if let End::Finite(end) = claim.interval.end() {
+                if tick_before_end(end, query.end()) || query.end() == End::Finite(end) {
+                    boundaries.insert(end);
+                }
                 if end > query_start && tick_before_end(end, query.end()) {
                     events.push(Event {
                         tick: end,
@@ -624,6 +698,19 @@ impl Snapshot {
                 }
             }
         }
+        if let End::Finite(end) = query.end() {
+            boundaries.insert(end);
+        }
+        let mut completed = 0u64;
+        for boundary in &boundaries {
+            if completed == boundary_limit {
+                return Err(completed);
+            }
+            completed += 1;
+            if *boundary >= query_start {
+                break;
+            }
+        }
         events.sort_unstable_by_key(|event| (event.tick, event.start, event.owner, event.units));
         let mut total_load = active_max_sum(&active);
         let mut safe = Vec::new();
@@ -631,6 +718,10 @@ impl Snapshot {
         let mut index = 0;
         while index < events.len() {
             let tick = events[index].tick;
+            if completed == boundary_limit {
+                return Err(completed);
+            }
+            completed += 1;
             if projected_load(&active, owner, demand.units, total_load)
                 <= u128::from(capacity.get())
             {
@@ -646,6 +737,12 @@ impl Snapshot {
             cursor = tick;
             index = end;
         }
+        if let End::Finite(_) = query.end() {
+            if completed == boundary_limit {
+                return Err(completed);
+            }
+            completed += 1;
+        }
         if projected_load(&active, owner, demand.units, total_load) <= u128::from(capacity.get()) {
             match query.end() {
                 End::Finite(end) => {
@@ -656,7 +753,7 @@ impl Snapshot {
                 End::Forever => push_merged(&mut safe, Interval::forever(cursor)),
             }
         }
-        safe
+        Ok((safe, completed))
     }
 }
 
@@ -1778,6 +1875,56 @@ mod tests {
                 Tick::new(u64::MAX),
             ),
             Err(ModelError::ArithmeticOverflow)
+        );
+    }
+
+    #[test]
+    fn safe_interval_boundary_budget_is_exact_and_counts_history() {
+        let resources = catalog(&[(10, 1)]);
+        let mut ledger = Ledger::new(DomainId::new(14), resources.clone());
+        let demand = safe_demand(
+            &resources,
+            vec![Demand {
+                resource: ResourceId::new(10),
+                units: NonZeroU32::MIN,
+            }],
+        );
+        let query = Interval::finite(Tick::new(0), Tick::new(10)).unwrap();
+        assert_eq!(
+            ledger.snapshot().safe_intervals_with_boundary_budget(
+                OwnerId::new(2),
+                &demand,
+                query,
+                1,
+            ),
+            Err(SafeIntervalError::BudgetExceeded { completed: 1 })
+        );
+        let (safe, examined) = ledger
+            .snapshot()
+            .safe_intervals_with_boundary_budget(OwnerId::new(2), &demand, query, 2)
+            .unwrap();
+        assert_eq!(safe, vec![query]);
+        assert_eq!(examined, 2);
+
+        commit(
+            &mut ledger,
+            vec![claim(1, 10, 1, 0, End::Finite(Tick::new(5)))],
+            vec![],
+        );
+        let later = Interval::finite(Tick::new(5), Tick::new(10)).unwrap();
+        let (_, examined) = ledger
+            .snapshot()
+            .safe_intervals_with_boundary_budget(OwnerId::new(2), &demand, later, 3)
+            .unwrap();
+        assert_eq!(examined, 3);
+        assert_eq!(
+            ledger.snapshot().safe_intervals_with_boundary_budget(
+                OwnerId::new(2),
+                &demand,
+                later,
+                2,
+            ),
+            Err(SafeIntervalError::BudgetExceeded { completed: 2 })
         );
     }
 

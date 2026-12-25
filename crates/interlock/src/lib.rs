@@ -20,8 +20,8 @@ pub mod time;
 pub mod types;
 
 pub use ledger::{
-    Claim, CommitError, CommitReceipt, Conflict, Ledger, NewClaim, OwnerLoad, Provenance, Snapshot,
-    SnapshotToken, Transaction,
+    Claim, CommitError, CommitReceipt, Conflict, Ledger, NewClaim, OwnerLoad, Provenance,
+    SafeIntervalError, Snapshot, SnapshotToken, Transaction,
 };
 pub use resource::{Demand, DemandSet, ResourceCatalog, ResourceDefinition};
 pub use time::{DurationTicks, End, Interval, TimeError};

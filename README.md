@@ -9,14 +9,14 @@ The implementation contract is [`docs/SPEC.md`](docs/SPEC.md), and the staged
 delivery sequence is [`docs/PLAN.md`](docs/PLAN.md). The Stage 1 reservation
 kernel provides checked interval and resource types, immutable snapshots,
 atomic ledger transactions, capacity conflict witnesses, and safe interval
-queries. Graph planning, managed coordination, batch planning, and the execution
-gate are still planned work.
+queries. Stage 2 adds validated graphs, deterministic SIPP, an independent plan
+verifier, and the version 1 single-plan JSON CLI. Managed coordination, batch
+planning, replay, and the execution gate remain planned work.
 
 ## Workspace
 
 - `crates/interlock`: library, designed for `no_std + alloc`.
-- `crates/interlock-cli`: standard-library JSON scenario runner, to be implemented
-  alongside the specified DTOs and commands.
+- `crates/interlock-cli`: standard-library JSON `validate` and `plan` commands.
 - `tests/fixtures`: versioned JSON scenarios and expected canonical results.
 - `examples`: runnable integration examples added as capabilities are delivered.
 
@@ -35,5 +35,7 @@ cargo check -p interlock --no-default-features --features serde
 cargo doc --workspace --all-features --no-deps
 ```
 
-At this scaffold stage the CLI only reports that commands are not implemented.
-No v0.1 feature-completeness or safety claim is made.
+See [`docs/model.md`](docs/model.md) for the versioned scenario format and CLI
+result contract. The planner is bounded by caller budgets and configured model
+limits; it makes no global infeasibility claim beyond its modeled single-agent
+request and horizon.
