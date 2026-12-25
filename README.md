@@ -6,9 +6,11 @@ planning, but its core model does not depend on robotics, geometry, a simulator,
 storage, or a network protocol.
 
 The implementation contract is [`docs/SPEC.md`](docs/SPEC.md), and the staged
-delivery sequence is [`docs/PLAN.md`](docs/PLAN.md). This repository is at Stage
-0: the workspace and API boundaries are being established; the reservation
-kernel and planning behavior are not implemented yet.
+delivery sequence is [`docs/PLAN.md`](docs/PLAN.md). The Stage 1 reservation
+kernel provides checked interval and resource types, immutable snapshots,
+atomic ledger transactions, capacity conflict witnesses, and safe interval
+queries. Graph planning, managed coordination, batch planning, and the execution
+gate are still planned work.
 
 ## Workspace
 

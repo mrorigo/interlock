@@ -19,6 +19,12 @@ pub mod resource;
 pub mod time;
 pub mod types;
 
+pub use ledger::{
+    Claim, CommitError, CommitReceipt, Conflict, Ledger, NewClaim, OwnerLoad, Provenance, Snapshot,
+    SnapshotToken, Transaction,
+};
+pub use resource::{Demand, DemandSet, ResourceCatalog, ResourceDefinition};
+pub use time::{DurationTicks, End, Interval, TimeError};
 pub use types::{
     ClaimId, DECISION_VERSION, DomainId, EdgeId, GrantId, GraphVersion, LimitKind, ModelError,
     ModelLimits, NodeId, OwnerId, PlanId, RequestId, ResourceId, Revision, Tick,

@@ -14,5 +14,16 @@ serde = ["dep:serde"]
 [dependencies]
 serde = { version = "1", default-features = false, features = ["alloc", "derive"], optional = true }
 
+[[example]]
+name = "resource_schedule"
+path = "../../examples/resource_schedule.rs"
+required-features = ["std"]
+
+[[bench]]
+name = "sparse_time"
+path = "../../benches/sparse_time.rs"
+harness = false
+required-features = ["std"]
+
 [lints]
 workspace = true

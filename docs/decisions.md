@@ -39,10 +39,32 @@ a specification/conformance update.
 - **Impact:** DTOs and validation conversions are deferred until their
   implementation stages; enabling serde alone does not provide a wire format.
 
+## D004 — correctness-first snapshot storage
+
+- **Status:** Accepted for Stage 1
+- **Decision:** Snapshots own cloned ordered claim maps and resource/owner
+  indices. Commits build a complete candidate map and indices before publishing.
+- **Reason:** This makes snapshot isolation and failure atomicity easy to audit
+  before introducing shared persistent storage or incremental mutation.
+- **Impact:** Snapshot and commit cost initially scales with total ledger size;
+  optimize only after benchmarks while retaining differential validation.
+
+## D005 — interval and conflict validation
+
+- **Status:** Accepted for Stage 1
+- **Decision:** Use `Forever` as a distinct interval endpoint. The optimized
+  validator sweeps grouped boundaries while maintaining per-owner unit
+  multisets; the test reference independently enumerates every boundary and
+  recomputes owner maxima.
+- **Reason:** This directly encodes half-open boundary semantics and max-per-owner
+  aggregation while keeping an oracle structurally separate from the sweep.
+- **Impact:** Safe interval queries scan relevant resource claims and merge
+  adjacent feasible spans; they do not depend on numeric tick distance.
+
 ## Open implementation notes
 
 - Exact DTO shapes and CLI output fields are intentionally deferred until the
   Stage 2/4 scenario types are implemented, as required by `SPEC.md` §14.
 - Stage 0 records the shared ID/time scalar wrappers, limit configuration, and
-  decision version. Arithmetic, interval, and domain validation behavior is
-  implemented in Stage 1.
+  decision version. Stage 1 adds checked time operations, resource validation,
+  ledger state, and transactional capacity checks.

@@ -10,6 +10,8 @@ pub const DECISION_VERSION: u32 = 1;
 macro_rules! id_type {
     ($(#[$meta:meta])* $name:ident) => {
         $(#[$meta])*
+        #[doc = "IDs compare by numeric value, and zero is valid. Use `new` to wrap a caller-supplied value and `get` to inspect it."]
+        #[doc = concat!("\n# Examples\n\n```rust\nuse interlock::", stringify!($name), ";\nlet id = ", stringify!($name), "::new(0);\nassert_eq!(id.get(), 0);\n```")]
         #[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
         pub struct $name(u64);
 
@@ -169,4 +171,60 @@ pub enum ModelError {
         /// The observed count.
         actual: u64,
     },
+    /// A resource ID occurs more than once in a catalog.
+    DuplicateResource(ResourceId),
+    /// A demand references a resource absent from the catalog.
+    UnknownResource(ResourceId),
+    /// A demand set contains more than one demand for the same resource.
+    DuplicateDemand(ResourceId),
+    /// A demand exceeds the resource's configured capacity.
+    UnitsExceedCapacity {
+        /// Resource whose capacity would be exceeded.
+        resource: ResourceId,
+        /// Requested units.
+        units: u32,
+        /// Configured capacity.
+        capacity: u32,
+    },
+    /// A finite interval has an empty or reversed range.
+    InvalidInterval,
+    /// A duration is zero.
+    ZeroDuration,
+    /// Checked arithmetic exceeded the representable range.
+    ArithmeticOverflow,
+    /// A model count could not be represented.
+    CountOverflow,
 }
+
+impl core::fmt::Display for ModelError {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::LimitExceeded {
+                kind,
+                limit,
+                actual,
+            } => write!(formatter, "{kind:?} limit {limit} exceeded by {actual}"),
+            Self::DuplicateResource(id) => write!(formatter, "duplicate resource ID {}", id.get()),
+            Self::UnknownResource(id) => write!(formatter, "unknown resource ID {}", id.get()),
+            Self::DuplicateDemand(id) => {
+                write!(formatter, "duplicate demand for resource {}", id.get())
+            }
+            Self::UnitsExceedCapacity {
+                resource,
+                units,
+                capacity,
+            } => write!(
+                formatter,
+                "resource {} demand {units} exceeds capacity {capacity}",
+                resource.get()
+            ),
+            Self::InvalidInterval => formatter.write_str("invalid interval"),
+            Self::ZeroDuration => formatter.write_str("duration must be positive"),
+            Self::ArithmeticOverflow => formatter.write_str("checked arithmetic overflow"),
+            Self::CountOverflow => formatter.write_str("model count overflow"),
+        }
+    }
+}
+
+#[cfg(feature = "std")]
+impl std::error::Error for ModelError {}
