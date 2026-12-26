@@ -105,3 +105,20 @@ a specification/conformance update.
 - **Impact:** A generic standalone `Ledger` remains independently available.
   The coordinator models only current and future commitments; callers retain
   receipts and observations externally when they need immutable audit history.
+
+## D009 — additive temporal conflict model
+
+- **Status:** Accepted for v0.2 implementation
+- **Decision:** Preserve resource-only planning as the reference API and add a
+  separate temporal model whose stationary and departure partitions are bound
+  to domain, graph, profile, configuration, and model version. Only certified
+  clear spans may authorize a phase. Missing, conservative, or undetermined
+  spans remain blocked and are reflected in outcome quality. Hybrid authority
+  mutations publish model entries and resource claims under one revision.
+- **Reason:** The temporal model must be able to constrain routes without
+  changing the meaning of existing resource claims or allowing incomplete
+  model data to become clearance.
+- **Impact:** Hybrid planning uses explicit model budgets and independent plan
+  verification. Execution-time geometry authorization requires a live-model
+  implementation and retains transit locks until accepted arrival or recovery
+  evidence. The core does not verify the correctness of a model's certificates.

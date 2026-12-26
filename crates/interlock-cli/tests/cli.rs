@@ -24,6 +24,13 @@ fn replay_fixture() -> String {
     )
 }
 
+fn hybrid_fixture() -> String {
+    format!(
+        "{}/../../tests/fixtures/hybrid_plan.json",
+        env!("CARGO_MANIFEST_DIR")
+    )
+}
+
 #[test]
 fn plan_emits_documented_json_and_exit_code() {
     let output = Command::new(env!("CARGO_BIN_EXE_interlock"))
@@ -49,6 +56,35 @@ fn validate_accepts_the_documented_fixture() {
     let result: serde_json::Value = serde_json::from_slice(&output.stdout).expect("JSON result");
     assert_eq!(result["result"], "valid");
     assert_eq!(result["source"]["revision"], "0");
+}
+
+#[test]
+fn hybrid_v2_plan_uses_certified_departure_windows() {
+    let output = Command::new(env!("CARGO_BIN_EXE_interlock"))
+        .args(["plan", &hybrid_fixture()])
+        .output()
+        .expect("run CLI");
+    assert_eq!(output.status.code(), Some(0));
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout).expect("JSON result");
+    assert_eq!(result["schema_version"], 2);
+    assert_eq!(result["result"], "found");
+    assert_eq!(result["quality"], "exact_model_earliest");
+    assert_eq!(result["steps"][0]["depart"], "5");
+    assert_eq!(result["arrival"], "8");
+}
+
+#[test]
+fn hybrid_v2_validation_checks_all_supplied_partitions() {
+    let output = Command::new(env!("CARGO_BIN_EXE_interlock"))
+        .args(["validate", &hybrid_fixture()])
+        .output()
+        .expect("run CLI");
+    assert_eq!(output.status.code(), Some(0));
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout).expect("JSON result");
+    assert_eq!(result["schema_version"], 2);
+    assert_eq!(result["result"], "valid");
+    assert_eq!(result["stats"]["stationary_queries"], "2");
+    assert_eq!(result["stats"]["departure_queries"], "1");
 }
 
 #[test]

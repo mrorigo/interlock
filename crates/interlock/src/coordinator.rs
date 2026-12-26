@@ -120,16 +120,48 @@ impl CoordinatorSnapshot {
         request: &PlanRequest,
         evidence: StationaryEvidence,
     ) -> Result<PlanOutcome, CoordinatorError> {
+        let draft = self.planning_snapshot(request, evidence)?;
+        planner::plan(&self.graph, &draft, request).map_err(CoordinatorError::Planner)
+    }
+
+    /// Builds the owner's validated replacement view for another pure planner.
+    pub(crate) fn planning_snapshot(
+        &self,
+        request: &PlanRequest,
+        evidence: StationaryEvidence,
+    ) -> Result<Snapshot, CoordinatorError> {
         let owner = self
             .owners
             .get(&request.owner)
             .ok_or(CoordinatorError::OwnerNotRegistered(request.owner))?;
         validate_evidence(&self.graph, owner, request, evidence)?;
-        let draft = self
-            .reservations
+        self.reservations
             .overlay(&owner.claim_ids, &[])
-            .map_err(CoordinatorError::Ledger)?;
-        planner::plan(&self.graph, &draft, request).map_err(CoordinatorError::Planner)
+            .map_err(CoordinatorError::Ledger)
+    }
+
+    /// Builds one resource view with all participating managed reservations removed.
+    pub(crate) fn batch_replacement_snapshot(
+        &self,
+        participants: &[BatchRequest],
+    ) -> Result<Snapshot, CoordinatorError> {
+        let mut removals = Vec::new();
+        let mut owners = BTreeSet::new();
+        for participant in participants {
+            let request = &participant.request;
+            if !owners.insert(request.owner) {
+                return Err(CoordinatorError::InvalidAlternateOrder);
+            }
+            let owner = self
+                .owners
+                .get(&request.owner)
+                .ok_or(CoordinatorError::OwnerNotRegistered(request.owner))?;
+            validate_evidence(&self.graph, owner, request, participant.evidence)?;
+            removals.extend(owner.claim_ids.iter().copied());
+        }
+        self.reservations
+            .overlay(&removals, &[])
+            .map_err(CoordinatorError::Ledger)
     }
 }
 
@@ -229,6 +261,33 @@ impl Coordinator {
             },
         );
         Ok(receipt)
+    }
+
+    /// Validates a registration on a private authority copy without publishing it.
+    pub(crate) fn validate_registration(
+        &self,
+        evidence: StationaryEvidence,
+    ) -> Result<(), CoordinatorError> {
+        let mut staged = self.clone();
+        let token = staged.snapshot().token();
+        staged.register(token, evidence).map(|_| ())
+    }
+
+    /// Validates a plan replacement on a private authority copy without publishing it.
+    pub(crate) fn validate_plan(
+        &self,
+        request: &PlanRequest,
+        evidence: StationaryEvidence,
+        plan: Plan,
+    ) -> Result<(), CoordinatorError> {
+        let mut staged = self.clone();
+        staged.commit_plan(request, evidence, plan).map(|_| ())
+    }
+
+    /// Validates a batch replacement on a private authority copy without publishing it.
+    pub(crate) fn validate_batch(&self, proposal: BatchProposal) -> Result<(), CoordinatorError> {
+        let mut staged = self.clone();
+        staged.commit_batch(proposal).map(|_| ())
     }
 
     /// Plans against an immutable draft after removing this owner's managed claims.
@@ -444,6 +503,16 @@ impl Coordinator {
             }
         }
         Ok(BatchOutcome::NoBatchFoundWithOrders { stats })
+    }
+
+    /// Advances the shared revision for an atomic model-only authority change.
+    pub(crate) fn advance_model_revision(
+        &mut self,
+        expected: SnapshotToken,
+    ) -> Result<CommitReceipt, CoordinatorError> {
+        self.ledger
+            .advance_revision(expected)
+            .map_err(CoordinatorError::Ledger)
     }
 
     /// Revalidates a provisional batch and publishes all plan replacements in

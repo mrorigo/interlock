@@ -849,6 +849,48 @@ Add adapters for common discrete MAPF grid datasets for comparative experiments 
 
 ## 18. Future extensions (not v0.1 requirements)
 
+### Approved v0.2 temporal model contract
+
+The v0.2 extension is additive. It may add temporal constraints alongside the
+resource ledger, but it does not change resource capacity, max-per-owner load,
+interval endpoint, edge-demand, or terminal-hold semantics. A hybrid operation
+is approved only when both the resource authority and the additional model
+certify the complete candidate occupancy set.
+
+Model identities bind a domain, graph version, immutable profile and
+configuration, and model implementation version. A model returns exact,
+ordered, gap-free partitions for stationary windows and edge-departure windows.
+Only `CertifiedClear` spans may be searched or committed. Conflict,
+conservative block, undetermined, budget exhaustion, malformed output, and
+internal errors remain distinct outcomes. A departure window is a set of
+integer departure ticks; it is not an edge occupancy interval. Resource-safe
+edge intervals are converted to departures whose full transit occupancy fits,
+then intersected with certified model departures.
+
+Hybrid snapshots bind resource claims and additional model entries to one
+revision. Commits rebuild canonical phases and validate the full candidate
+model view before publication. External model occupancies retain explicit
+provenance and cannot reuse a registered managed owner. Model-only occupancy
+changes advance the shared revision without adding synthetic resource claims.
+Live execution requires a separate live-model capability; stationary and
+transit locks are retained until exact trusted evidence or explicit recovery
+releases them. Scheduled time alone never releases a live lock.
+
+The scripted model is a deterministic conformance implementation, not a
+geometry engine. Model certification is only as complete as the model's
+declared assumptions. These rules make no physical-safety, collision-freedom,
+real-time, or distributed-authority claim. The Footprint bridge and continuous
+geometry implementation remain outside Interlock core and are v0.3 work.
+
+### Migration guidance
+
+Existing resource-only callers continue to use `Graph::new`, `plan`,
+`Coordinator`, and schema v1. They do not need a model or model budget. Hybrid
+callers use the explicit hybrid graph builder when resource demands may be
+empty, bind a temporal model identity, and use hybrid planning and authority
+types. Hybrid wire data uses schema v2 and must be rejected by v1 readers;
+unknown schema versions must never fall back to resource-only interpretation.
+
 Implement only after correctness and independent demand are established. Each extension requires a new normative model and fixtures.
 
 - Offset occupancy profiles within an edge, route segments generated from upstream timed-trajectory envelopes, asymmetric temporal guard bands and vehicle-specific footprints.

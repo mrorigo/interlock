@@ -10,13 +10,18 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use interlock::graph::{AccessFilter, Edge, Graph, Node};
-use interlock::planner::{PlanOutcome, PlanRequest, SearchBudget, plan};
+use interlock::planner::{
+    HybridPlanOutcome, HybridPlanRequest, HybridQuality, PlanOutcome, PlanRequest, SearchBudget,
+    hybrid_plan, plan,
+};
 use interlock::wire::*;
 use interlock::{
     BatchAttempt, BatchBudget, BatchBudgetKind, BatchFailure, BatchOutcome, BatchRequest,
-    Coordinator, DECISION_VERSION, Demand, DemandSet, DomainId, DurationTicks, EdgeId,
-    GraphVersion, Ledger, ModelLimits, NodeId, OwnerId, RequestId, ResourceCatalog,
-    ResourceDefinition, ResourceId, StationaryEvidence, Transaction,
+    ConfigurationId, ConstraintModel, Coordinator, DECISION_VERSION, Demand, DemandSet, DomainId,
+    DurationTicks, EdgeId, GraphVersion, Ledger, ModelBudget, ModelIdentity, ModelLimits,
+    ModelSpan, ModelVersion, NodeId, OwnerId, ProfileId, RequestId, ResourceCatalog,
+    ResourceDefinition, ResourceId, ScriptedModel, SpanKind, StationaryEvidence, Transaction,
+    validate_departure_partition, validate_stationary_partition,
 };
 
 const MAX_INPUT_BYTES: u64 = 32 * 1024 * 1024;
@@ -50,6 +55,9 @@ pub fn fuzz_input(bytes: &[u8]) {
     }
     if let Ok(scenario) = serde_json::from_slice::<ReplayScenario>(bytes) {
         let _ = run_replay(scenario);
+    }
+    if let Ok(scenario) = serde_json::from_slice::<HybridScenarioDto>(bytes) {
+        let _ = build_hybrid(scenario);
     }
 }
 
@@ -124,6 +132,9 @@ fn run() -> Result<u8, (u8, String)> {
             serde_json::to_string(&result).map_err(|error| (5, error.to_string()))?
         );
         return Ok(0);
+    }
+    if let Ok(hybrid) = serde_json::from_slice::<HybridScenarioDto>(&bytes) {
+        return run_hybrid(command.as_str(), hybrid);
     }
     let scenario: Scenario = match serde_json::from_slice(&bytes) {
         Ok(scenario) => scenario,
@@ -265,6 +276,13 @@ fn parse_u64(value: &str, field: &str) -> Result<u64, String> {
 }
 
 fn build(scenario: Scenario) -> Result<(Graph, Ledger, PlanRequest), String> {
+    build_inner(scenario, false)
+}
+
+fn build_inner(
+    scenario: Scenario,
+    allow_empty_demands: bool,
+) -> Result<(Graph, Ledger, PlanRequest), String> {
     if scenario.schema_version != 1 {
         return Err("schema_version must equal 1".into());
     }
@@ -320,8 +338,12 @@ fn build(scenario: Scenario) -> Result<(Graph, Ledger, PlanRequest), String> {
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
-    let graph = Graph::new(domain, version, &catalog, nodes, edges, limits)
-        .map_err(|error| error.to_string())?;
+    let graph = if allow_empty_demands {
+        Graph::new_hybrid(domain, version, &catalog, nodes, edges, limits)
+    } else {
+        Graph::new(domain, version, &catalog, nodes, edges, limits)
+    }
+    .map_err(|error| error.to_string())?;
     let mut ledger = Ledger::new(domain, catalog.clone());
     let mut claims = Vec::new();
     for item in scenario.claims {
@@ -354,6 +376,264 @@ fn build(scenario: Scenario) -> Result<(Graph, Ledger, PlanRequest), String> {
     }
     let request = parse_request(scenario.request, &graph)?;
     Ok((graph, ledger, request))
+}
+
+fn build_hybrid(
+    scenario: HybridScenarioDto,
+) -> Result<(Graph, Ledger, PlanRequest, ScriptedModel, ModelBudget), String> {
+    if scenario.scenario_kind != "hybrid" || scenario.schema_version != 2 {
+        return Err("hybrid scenario_kind/schema_version must be hybrid/2".into());
+    }
+    let domain = parse_u64(&scenario.domain, "domain")?;
+    let graph_version = parse_u64(&scenario.graph_version, "graph_version")?;
+    let profile = parse_u64(&scenario.model.profile, "model profile")?;
+    let configuration = parse_u64(&scenario.model.configuration, "model configuration")?;
+    let model_version = parse_u64(&scenario.model.model_version, "model version")?;
+    let core_scenario = Scenario {
+        schema_version: 1,
+        domain: scenario.domain,
+        graph_version: scenario.graph_version,
+        resources: scenario.resources,
+        nodes: scenario.nodes,
+        edges: scenario.edges,
+        claims: scenario.claims,
+        request: scenario.request,
+    };
+    let (graph, ledger, request) = build_inner(core_scenario, true)?;
+    let mut stationary = std::collections::BTreeMap::new();
+    for partition in scenario.model.stationary {
+        let node = NodeId::new(parse_u64(&partition.node, "stationary node")?);
+        if stationary.contains_key(&node) {
+            return Err("duplicate stationary model partition".into());
+        }
+        stationary.insert(node, parse_model_spans(partition.spans)?);
+    }
+    let mut departures = std::collections::BTreeMap::new();
+    for partition in scenario.model.departures {
+        let edge = EdgeId::new(parse_u64(&partition.edge, "departure edge")?);
+        if departures.contains_key(&edge) {
+            return Err("duplicate departure model partition".into());
+        }
+        departures.insert(edge, parse_model_spans(partition.spans)?);
+    }
+    let identity = ModelIdentity {
+        domain: DomainId::new(domain),
+        graph: GraphVersion::new(graph_version),
+        profile: ProfileId::new(profile),
+        configuration: ConfigurationId::new(configuration),
+        model: ModelVersion::new(model_version),
+    };
+    let model = if scenario.model.complete {
+        ScriptedModel::new_complete(identity, stationary, departures)
+    } else {
+        ScriptedModel::new(identity, stationary, departures)
+    };
+    let model_budget = ModelBudget {
+        view_builds: parse_u64(&scenario.model_budget.view_builds, "view_builds")?,
+        stationary_queries: parse_u64(
+            &scenario.model_budget.stationary_queries,
+            "stationary_queries",
+        )?,
+        departure_queries: parse_u64(
+            &scenario.model_budget.departure_queries,
+            "departure_queries",
+        )?,
+        validations: parse_u64(&scenario.model_budget.validations, "validations")?,
+    };
+    Ok((graph, ledger, request, model, model_budget))
+}
+
+fn parse_model_spans(spans: Vec<ModelSpanDto>) -> Result<Vec<ModelSpan>, String> {
+    spans
+        .into_iter()
+        .map(|span| {
+            let start = interlock::Tick::new(parse_u64(&span.start, "model span start")?);
+            let end = match span.end {
+                Some(end) => {
+                    interlock::End::Finite(interlock::Tick::new(parse_u64(&end, "model span end")?))
+                }
+                None => interlock::End::Forever,
+            };
+            let kind = match span.kind.as_str() {
+                "certified_clear" => SpanKind::CertifiedClear,
+                "conflict" => SpanKind::Conflict,
+                "conservative_block" => SpanKind::ConservativeBlock,
+                "undetermined" => SpanKind::Undetermined,
+                _ => return Err("unknown model span kind".into()),
+            };
+            Ok(ModelSpan { start, end, kind })
+        })
+        .collect()
+}
+
+fn run_hybrid(command: &str, scenario: HybridScenarioDto) -> Result<u8, (u8, String)> {
+    let built = build_hybrid(scenario).map_err(|error| {
+        emit_hybrid_error(&error);
+        (4, error)
+    })?;
+    let (graph, ledger, route, model, model_budget) = built;
+    if command == "validate" {
+        let model_work = validate_all_model_partitions(&graph, &route, &model, model_budget)
+            .map_err(|error| {
+                emit_hybrid_error(&error);
+                (4, error)
+            })?;
+        emit_hybrid_result(HybridResultDto {
+            schema_version: 2,
+            decision_version: DECISION_VERSION,
+            result: "valid",
+            quality: None,
+            arrival: None,
+            steps: Vec::new(),
+            stats: HybridStatsDto {
+                queue_pops: "0".into(),
+                successor_examinations: "0".into(),
+                boundary_examinations: "0".into(),
+                stationary_queries: model_work.stationary_queries.to_string(),
+                departure_queries: model_work.departure_queries.to_string(),
+                validations: model_work.validations.to_string(),
+            },
+            error: None,
+        })?;
+        return Ok(0);
+    }
+    let request = HybridPlanRequest {
+        route,
+        model_budget,
+    };
+    let outcome = hybrid_plan(&graph, &ledger.snapshot(), &request, &model).map_err(|error| {
+        let message = format!("hybrid planner failed: {error:?}");
+        emit_hybrid_error(&message);
+        (5, message)
+    })?;
+    let result = match outcome {
+        HybridPlanOutcome::Found {
+            plan,
+            stats,
+            quality,
+        } => HybridResultDto {
+            schema_version: 2,
+            decision_version: DECISION_VERSION,
+            result: "found",
+            quality: Some(match quality {
+                HybridQuality::ExactModelEarliest => "exact_model_earliest",
+                HybridQuality::EarliestInCertifiedWindows => "earliest_in_certified_windows",
+                _ => "invalid_quality",
+            }),
+            arrival: Some(plan.arrival.get().to_string()),
+            steps: plan
+                .steps
+                .into_iter()
+                .map(|step| HybridMoveDto {
+                    edge: step.edge.get().to_string(),
+                    depart: step.depart.get().to_string(),
+                    arrive: step.arrive.get().to_string(),
+                })
+                .collect(),
+            stats: hybrid_stats(stats),
+            error: None,
+        },
+        HybridPlanOutcome::NoPlan { stats, quality } => HybridResultDto {
+            schema_version: 2,
+            decision_version: DECISION_VERSION,
+            result: "no_plan",
+            quality: Some(match quality {
+                HybridQuality::NoCertifiedPlan => "no_certified_plan",
+                HybridQuality::ExactNoPlan => "exact_no_plan",
+                _ => "invalid_quality",
+            }),
+            arrival: None,
+            steps: Vec::new(),
+            stats: hybrid_stats(stats),
+            error: None,
+        },
+        HybridPlanOutcome::BudgetExhausted { stats, .. } => HybridResultDto {
+            schema_version: 2,
+            decision_version: DECISION_VERSION,
+            result: "budget_exhausted",
+            quality: None,
+            arrival: None,
+            steps: Vec::new(),
+            stats: hybrid_stats(stats),
+            error: None,
+        },
+    };
+    emit_hybrid_result(result)?;
+    Ok(0)
+}
+
+fn validate_all_model_partitions(
+    graph: &Graph,
+    request: &PlanRequest,
+    model: &ScriptedModel,
+    budget: ModelBudget,
+) -> Result<interlock::ModelWork, String> {
+    let mut work = interlock::ModelWork::default();
+    for node in graph.nodes() {
+        let bounds = interlock::Interval::forever(request.start_at);
+        let partition = model
+            .stationary(node.id, bounds, &mut work, budget)
+            .map_err(|error| format!("stationary model query failed: {error:?}"))?;
+        validate_stationary_partition(&partition)
+            .map_err(|error| format!("invalid stationary model partition: {error:?}"))?;
+    }
+    let end = request
+        .latest_arrival
+        .get()
+        .checked_add(1)
+        .ok_or_else(|| "latest_arrival leaves no finite model query endpoint".to_owned())?;
+    let bounds = interlock::Interval::finite(request.start_at, interlock::Tick::new(end))
+        .map_err(|error| error.to_string())?;
+    for edge in graph.edges() {
+        let partition = model
+            .departures(edge.id, edge.duration, bounds, &mut work, budget)
+            .map_err(|error| format!("departure model query failed: {error:?}"))?;
+        validate_departure_partition(&partition)
+            .map_err(|error| format!("invalid departure model partition: {error:?}"))?;
+    }
+    Ok(work)
+}
+
+fn hybrid_stats(stats: interlock::HybridSearchStats) -> HybridStatsDto {
+    HybridStatsDto {
+        queue_pops: stats.search.queue_pops.to_string(),
+        successor_examinations: stats.search.successor_examinations.to_string(),
+        boundary_examinations: stats.search.boundary_examinations.to_string(),
+        stationary_queries: stats.model.stationary_queries.to_string(),
+        departure_queries: stats.model.departure_queries.to_string(),
+        validations: stats.model.validations.to_string(),
+    }
+}
+
+fn emit_hybrid_result(result: HybridResultDto) -> Result<(), (u8, String)> {
+    println!(
+        "{}",
+        serde_json::to_string(&result).map_err(|error| (5, error.to_string()))?
+    );
+    Ok(())
+}
+
+fn emit_hybrid_error(message: &str) {
+    let result = HybridResultDto {
+        schema_version: 2,
+        decision_version: DECISION_VERSION,
+        result: "invalid_input",
+        quality: None,
+        arrival: None,
+        steps: Vec::new(),
+        stats: HybridStatsDto {
+            queue_pops: "0".into(),
+            successor_examinations: "0".into(),
+            boundary_examinations: "0".into(),
+            stationary_queries: "0".into(),
+            departure_queries: "0".into(),
+            validations: "0".into(),
+        },
+        error: Some(message.into()),
+    };
+    if let Ok(json) = serde_json::to_string(&result) {
+        println!("{json}");
+    }
 }
 
 fn build_batch(scenario: BatchScenario) -> Result<BuiltBatch, String> {

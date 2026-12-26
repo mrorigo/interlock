@@ -45,6 +45,9 @@ cargo run -p interlock-cli -- batch warehouse.json
 ```
 
 The Rust API walkthroughs are in [`docs/integration.md`](docs/integration.md).
+The approved temporal conflict-model contract and migration notes are in
+[`docs/CR-CONFLICT-MODEL.md`](docs/CR-CONFLICT-MODEL.md) and
+[`docs/MIGRATION-V0.2.md`](docs/MIGRATION-V0.2.md).
 
 The library defaults to the `std` feature. Use `--no-default-features` to check
 the core's `no_std + alloc` configuration. The optional `serde` feature is for

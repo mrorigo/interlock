@@ -399,6 +399,45 @@ impl Ledger {
             added,
         })
     }
+
+    /// Advances the shared revision for an atomic non-resource authority change.
+    pub(crate) fn advance_revision(
+        &mut self,
+        expected: SnapshotToken,
+    ) -> Result<CommitReceipt, CommitError> {
+        let current = SnapshotToken {
+            domain: self.domain,
+            revision: self.revision,
+        };
+        if expected.domain != self.domain {
+            return Err(CommitError::WrongDomain {
+                expected: self.domain,
+                actual: expected.domain,
+            });
+        }
+        if expected.revision != self.revision {
+            return Err(CommitError::StaleRevision {
+                current: self.revision,
+                expected: expected.revision,
+            });
+        }
+        let next = self
+            .revision
+            .get()
+            .checked_add(1)
+            .map(Revision::new)
+            .ok_or(CommitError::RevisionExhausted)?;
+        self.revision = next;
+        Ok(CommitReceipt {
+            previous: current,
+            current: SnapshotToken {
+                domain: self.domain,
+                revision: next,
+            },
+            removed: Vec::new(),
+            added: Vec::new(),
+        })
+    }
 }
 
 /// An immutable, revisioned view of a reservation ledger.

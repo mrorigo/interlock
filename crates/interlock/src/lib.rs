@@ -13,6 +13,8 @@ pub mod coordinator;
 pub mod diagnostics;
 pub mod execution;
 pub mod graph;
+pub mod hybrid;
+pub mod hybrid_execution;
 pub mod ledger;
 pub mod model;
 pub mod multi;
@@ -32,20 +34,31 @@ pub use execution::{
     ExecutionSnapshot, ExecutionState, FaultReason, Grant, LastKnownState, LiveLocks,
     LiveResourceConflict, RecoveryEvidence, deadlock_candidates,
 };
+pub use hybrid::{
+    HybridCoordinator, HybridCoordinatorError, HybridSnapshot, NewExternalModelOccupancy,
+};
+pub use hybrid_execution::{
+    HybridExecutionCoordinator, HybridExecutionError, HybridExecutionSnapshot,
+};
 pub use ledger::{
     Claim, CommitError, CommitReceipt, Conflict, Ledger, NewClaim, OwnerLoad, Provenance,
     SafeIntervalError, Snapshot, SnapshotToken, Transaction,
 };
 pub use model::{
-    ConstraintModel, DeparturePartition, IdentityModel, ModelBudget, ModelEntry, ModelErrorKind,
-    ModelIdentity, ModelOperation, ModelOutcome, ModelSpan, ModelWindow, ModelWork, Phase,
-    ScriptedModel, SpanKind, StationaryPartition, certified_windows, intersect_departure_windows,
+    ConstraintModel, DeparturePartition, IdentityModel, LiveConstraintModel, ModelBudget,
+    ModelEntry, ModelErrorKind, ModelIdentity, ModelOperation, ModelOutcome, ModelProvenance,
+    ModelSpan, ModelWindow, ModelWork, Phase, ScriptedModel, SpanKind, StationaryPartition,
+    TransitLockRequest, certified_windows, intersect_departure_windows,
     validate_departure_partition, validate_stationary_partition,
 };
 pub use multi::{
     BatchAttempt, BatchBudget, BatchBudgetKind, BatchFailure, BatchFailureCause, BatchOutcome,
     BatchProposal, BatchReceipt, BatchRequest, BatchRequestWork, BatchStats, CommittedBatchPlan,
     ProposedPlan,
+};
+pub use planner::{
+    HybridPlanOutcome, HybridPlanRequest, HybridPlannerError, HybridQuality, HybridSearchStats,
+    HybridVerificationError, hybrid_plan, verify_hybrid_plan,
 };
 pub use resource::{Demand, DemandSet, ResourceCatalog, ResourceDefinition};
 pub use time::{DurationTicks, End, Interval, TimeError};

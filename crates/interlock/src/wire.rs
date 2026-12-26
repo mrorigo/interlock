@@ -130,6 +130,147 @@ pub struct ReplayResultDto {
     pub error: Option<String>,
 }
 
+/// Hybrid planning input using the tagged schema-v2 contract.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HybridScenarioDto {
+    /// Must be `hybrid`.
+    pub scenario_kind: String,
+    /// Must be 2; v1 readers must reject this document.
+    pub schema_version: u32,
+    /// Coordination domain identity.
+    pub domain: String,
+    /// Exact graph version.
+    pub graph_version: String,
+    /// Resource definitions used by the conjunctive resource model.
+    pub resources: Vec<ResourceDto>,
+    /// Directed graph nodes.
+    pub nodes: Vec<NodeDto>,
+    /// Directed graph edges.
+    pub edges: Vec<EdgeDto>,
+    /// Existing resource reservations.
+    pub claims: Vec<ClaimDto>,
+    /// Single-owner planning request.
+    pub request: RequestDto,
+    /// Exact model/profile binding and scripted temporal partitions.
+    pub model: HybridModelDto,
+    /// Explicit deterministic work allowances.
+    pub model_budget: ModelBudgetDto,
+}
+
+/// Serializable identity and temporal partitions for a scripted model.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HybridModelDto {
+    /// Immutable profile identity.
+    pub profile: String,
+    /// Immutable model configuration identity.
+    pub configuration: String,
+    /// Model implementation semantics version.
+    pub model_version: String,
+    /// Node stationary partitions.
+    pub stationary: Vec<StationaryPartitionDto>,
+    /// Edge-departure partitions.
+    pub departures: Vec<DeparturePartitionDto>,
+    /// Caller declaration that supplied partitions are complete.
+    pub complete: bool,
+}
+
+/// Stationary partition for one graph node.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StationaryPartitionDto {
+    /// Node identity.
+    pub node: String,
+    /// Exact ordered partition spans.
+    pub spans: Vec<ModelSpanDto>,
+}
+
+/// Departure partition for one graph edge.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeparturePartitionDto {
+    /// Edge identity.
+    pub edge: String,
+    /// Exact ordered partition spans.
+    pub spans: Vec<ModelSpanDto>,
+}
+
+/// One stationary or departure partition result.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelSpanDto {
+    /// Inclusive first tick as a canonical unsigned decimal string.
+    pub start: String,
+    /// Exclusive finite endpoint; `None` represents `Forever`.
+    pub end: Option<String>,
+    /// `certified_clear`, `conflict`, `conservative_block`, or `undetermined`.
+    pub kind: String,
+}
+
+/// Hybrid planner work allowances, all encoded as canonical decimal strings.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelBudgetDto {
+    /// Maximum view builds.
+    pub view_builds: String,
+    /// Maximum stationary queries.
+    pub stationary_queries: String,
+    /// Maximum departure queries.
+    pub departure_queries: String,
+    /// Maximum model validations.
+    pub validations: String,
+}
+
+/// Hybrid planning result with explicit outcome quality.
+#[derive(Clone, Debug, Serialize)]
+pub struct HybridResultDto {
+    /// Always 2 for hybrid results.
+    pub schema_version: u32,
+    /// Deterministic algorithm and decision semantics version.
+    pub decision_version: u32,
+    /// `found`, `no_plan`, or `budget_exhausted`.
+    pub result: &'static str,
+    /// Exact-model or certified-window quality when a route is found.
+    pub quality: Option<&'static str>,
+    /// Arrival tick, if found.
+    pub arrival: Option<String>,
+    /// Ordered route movements.
+    pub steps: Vec<HybridMoveDto>,
+    /// Resource and temporal-model counters.
+    pub stats: HybridStatsDto,
+    /// Validation or internal error text, when present.
+    pub error: Option<String>,
+}
+
+/// One hybrid route transition.
+#[derive(Clone, Debug, Serialize)]
+pub struct HybridMoveDto {
+    /// Edge identity.
+    pub edge: String,
+    /// Departure tick.
+    pub depart: String,
+    /// Arrival tick.
+    pub arrive: String,
+}
+
+/// Hybrid search and model operation counters.
+#[derive(Clone, Debug, Serialize)]
+pub struct HybridStatsDto {
+    /// Queue removals.
+    pub queue_pops: String,
+    /// Successor and departure-window examinations.
+    pub successor_examinations: String,
+    /// Resource boundaries examined.
+    pub boundary_examinations: String,
+    /// Stationary model queries.
+    pub stationary_queries: String,
+    /// Departure model queries.
+    pub departure_queries: String,
+    /// Complete-view model validations.
+    pub validations: String,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ResourceDto {

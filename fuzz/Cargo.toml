@@ -38,3 +38,10 @@ path = "fuzz_targets/cli_inputs.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "model_partitions"
+path = "fuzz_targets/model_partitions.rs"
+test = false
+doc = false
+bench = false

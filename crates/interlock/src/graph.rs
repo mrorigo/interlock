@@ -143,12 +143,37 @@ impl Graph {
         edges: impl IntoIterator<Item = Edge>,
         limits: ModelLimits,
     ) -> Result<Self, GraphError> {
+        Self::new_inner(domain, version, catalog, nodes, edges, limits, false)
+    }
+
+    /// Validates a graph whose additional temporal model can constrain routes
+    /// even when resource demand sets are empty.
+    pub fn new_hybrid(
+        domain: DomainId,
+        version: GraphVersion,
+        catalog: &ResourceCatalog,
+        nodes: impl IntoIterator<Item = Node>,
+        edges: impl IntoIterator<Item = Edge>,
+        limits: ModelLimits,
+    ) -> Result<Self, GraphError> {
+        Self::new_inner(domain, version, catalog, nodes, edges, limits, true)
+    }
+
+    fn new_inner(
+        domain: DomainId,
+        version: GraphVersion,
+        catalog: &ResourceCatalog,
+        nodes: impl IntoIterator<Item = Node>,
+        edges: impl IntoIterator<Item = Edge>,
+        limits: ModelLimits,
+        allow_empty_node_demands: bool,
+    ) -> Result<Self, GraphError> {
         let mut node_map = BTreeMap::new();
         for node in nodes {
             if node_map.contains_key(&node.id) {
                 return Err(GraphError::DuplicateNode(node.id));
             }
-            if node.hold.is_empty() {
+            if node.hold.is_empty() && !allow_empty_node_demands {
                 return Err(GraphError::EmptyNodeDemand(node.id));
             }
             validate_demands(&node.hold, catalog, limits).map_err(GraphError::InvalidDemand)?;
@@ -444,5 +469,49 @@ mod tests {
                 expected
             );
         }
+    }
+
+    #[test]
+    fn hybrid_builder_accepts_geometry_only_route_demands() {
+        let catalog = catalog();
+        let empty = DemandSet::new(vec![], &catalog, ModelLimits::default()).unwrap();
+        let nodes = vec![
+            Node {
+                id: NodeId::new(1),
+                hold: empty.clone(),
+            },
+            Node {
+                id: NodeId::new(2),
+                hold: empty.clone(),
+            },
+        ];
+        let edges = vec![Edge {
+            id: EdgeId::new(1),
+            from: NodeId::new(1),
+            to: NodeId::new(2),
+            duration: crate::DurationTicks::new(1).unwrap(),
+            transit: empty,
+        }];
+        assert!(matches!(
+            Graph::new(
+                DomainId::new(1),
+                GraphVersion::new(1),
+                &catalog,
+                nodes.clone(),
+                edges.clone(),
+                ModelLimits::default()
+            ),
+            Err(GraphError::EmptyNodeDemand(id)) if id == NodeId::new(1)
+        ));
+        let graph = Graph::new_hybrid(
+            DomainId::new(1),
+            GraphVersion::new(1),
+            &catalog,
+            nodes,
+            edges,
+            ModelLimits::default(),
+        )
+        .unwrap();
+        assert!(graph.effective_demands(EdgeId::new(1)).unwrap().is_empty());
     }
 }

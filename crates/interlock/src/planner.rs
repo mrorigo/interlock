@@ -9,6 +9,11 @@ use crate::graph::{AccessFilter, Graph, GraphError};
 use crate::ledger::{
     CommitError, Conflict, NewClaim, Provenance, SafeIntervalError, Snapshot, SnapshotToken,
 };
+use crate::model::{
+    ConstraintModel, DeparturePartition, ModelBudget, ModelErrorKind, ModelIdentity, ModelOutcome,
+    ModelWork, SpanKind, StationaryPartition, intersect_departure_windows,
+    intersect_stationary_windows, validate_departure_partition, validate_stationary_partition,
+};
 use crate::time::{End, Interval};
 use crate::{DemandSet, EdgeId, ModelError, NodeId, OwnerId, RequestId, Tick};
 
@@ -46,6 +51,97 @@ pub struct SearchStats {
     pub peak_heap_length: u64,
     /// Exact work dimension that blocked the next required operation.
     pub exhausted_budget: Option<SearchWorkKind>,
+}
+
+/// Hybrid planning input with explicit temporal model work limits.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HybridPlanRequest {
+    /// Resource-only route request.
+    pub route: PlanRequest,
+    /// Explicit work limits for model operations.
+    pub model_budget: ModelBudget,
+}
+
+/// Work counters produced by hybrid planning.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct HybridSearchStats {
+    /// Resource planner work counters.
+    pub search: SearchStats,
+    /// Temporal model operation counters.
+    pub model: ModelWork,
+}
+
+/// Quality of a hybrid result under the model's certified information.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HybridQuality {
+    /// The exact model proves this is the earliest feasible result.
+    ExactModelEarliest,
+    /// The route is earliest among windows the model certified clear.
+    EarliestInCertifiedWindows,
+    /// No route exists in certified windows, but unknown spans remain.
+    NoCertifiedPlan,
+    /// Exact model partitions prove no route exists within the horizon.
+    ExactNoPlan,
+}
+
+/// Result of a hybrid SIPP search.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum HybridPlanOutcome {
+    /// A route found in certified stationary and departure windows.
+    Found {
+        /// Resource-verifiable route proposal.
+        plan: Plan,
+        /// Search and model work counters.
+        stats: HybridSearchStats,
+        /// Earliest-result guarantee.
+        quality: HybridQuality,
+    },
+    /// Search completed without a route in certified windows.
+    NoPlan {
+        /// Search and model work counters.
+        stats: HybridSearchStats,
+        /// Whether unmodeled possibilities remain.
+        quality: HybridQuality,
+    },
+    /// A deterministic resource or model budget prevented completion.
+    BudgetExhausted {
+        /// Work counters completed before exhaustion.
+        stats: HybridSearchStats,
+        /// Model operation that exhausted, when applicable.
+        model_error: Option<ModelErrorKind>,
+    },
+}
+
+/// Invalid model binding or model response during hybrid planning.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum HybridPlannerError {
+    /// Resource planner request validation or internal failure.
+    Planner(PlannerError),
+    /// The model is bound to another domain or graph.
+    IdentityMismatch {
+        expected: ModelIdentity,
+        actual: ModelIdentity,
+    },
+    /// The model returned malformed or failed data.
+    Model(ModelErrorKind),
+    /// Independent hybrid verification rejected a generated route.
+    Verification(HybridVerificationError),
+}
+
+/// Failure while independently verifying a hybrid route.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum HybridVerificationError {
+    /// Existing resource-only verification rejected the route.
+    Planner(PlanValidationError),
+    /// The model identity did not match the route graph and domain.
+    IdentityMismatch {
+        expected: ModelIdentity,
+        actual: ModelIdentity,
+    },
+    /// A model query failed or returned a malformed partition.
+    Model(ModelErrorKind),
+    /// The model did not certify the complete queried phase.
+    NotCertified(ModelOutcome),
 }
 
 /// Kind of deterministic planner work limit that prevented completion.
@@ -441,6 +537,461 @@ pub fn plan(
     Ok(PlanOutcome::NoPlanWithinHorizon {
         stats: context.stats,
     })
+}
+
+/// Finds the earliest route inside certified resource and temporal-model windows.
+pub fn hybrid_plan<M: ConstraintModel>(
+    graph: &Graph,
+    snapshot: &Snapshot,
+    request: &HybridPlanRequest,
+    model: &M,
+) -> Result<HybridPlanOutcome, HybridPlannerError> {
+    let route = &request.route;
+    validate_request(graph, snapshot, route).map_err(HybridPlannerError::Planner)?;
+    let identity = model.identity();
+    let expected = ModelIdentity {
+        domain: graph.domain(),
+        graph: graph.version(),
+        ..identity
+    };
+    if identity.domain != expected.domain || identity.graph != expected.graph {
+        return Err(HybridPlannerError::IdentityMismatch {
+            expected,
+            actual: identity,
+        });
+    }
+    let mut context = SearchContext::new(graph, snapshot, route);
+    let mut model_work = ModelWork::default();
+    let mut uncertain = false;
+    let mut model_exhausted = false;
+    let mut node_windows = BTreeMap::<NodeId, Vec<Interval>>::new();
+    let mut edge_windows = BTreeMap::<EdgeId, Vec<Interval>>::new();
+
+    let mut node_intervals = |node: NodeId,
+                              context: &mut SearchContext<'_>,
+                              model_work: &mut ModelWork,
+                              uncertain: &mut bool|
+     -> Result<Option<Vec<Interval>>, HybridPlannerError> {
+        if let Some(intervals) = node_windows.get(&node) {
+            return Ok(Some(intervals.clone()));
+        }
+        let safe = match context
+            .node_intervals(node)
+            .map_err(HybridPlannerError::Planner)?
+        {
+            CacheResult::Ready(intervals) => intervals,
+            CacheResult::BudgetExhausted => return Ok(None),
+        };
+        let bounds = Interval::forever(route.start_at);
+        let partition = match model.stationary(node, bounds, model_work, request.model_budget) {
+            Ok(partition) => partition,
+            Err(ModelErrorKind::BudgetExhausted) => {
+                model_exhausted = true;
+                return Ok(None);
+            }
+            Err(error) => return Err(HybridPlannerError::Model(error)),
+        };
+        validate_stationary_partition(&partition).map_err(HybridPlannerError::Model)?;
+        *uncertain |= partition.spans.iter().any(|span| {
+            matches!(
+                span.kind,
+                SpanKind::ConservativeBlock | SpanKind::Undetermined
+            )
+        });
+        let intervals =
+            intersect_stationary_windows(&safe, &partition).map_err(HybridPlannerError::Model)?;
+        node_windows.insert(node, intervals.clone());
+        Ok(Some(intervals))
+    };
+
+    let initial_intervals =
+        match node_intervals(route.start, &mut context, &mut model_work, &mut uncertain)? {
+            Some(intervals) => intervals,
+            None => {
+                return Ok(hybrid_budget_result(
+                    context.stats,
+                    model_work,
+                    model_exhausted.then_some(ModelErrorKind::BudgetExhausted),
+                ));
+            }
+        };
+    let dwell_end = route
+        .start_at
+        .checked_add(
+            DurationTicks::new(1)
+                .map_err(|_| HybridPlannerError::Planner(PlannerError::ArithmeticOverflow))?,
+        )
+        .map_err(|_| HybridPlannerError::Planner(PlannerError::ArithmeticOverflow))?;
+    let initial_dwell = Interval::finite(route.start_at, dwell_end)
+        .map_err(|_| HybridPlannerError::Planner(PlannerError::ArithmeticOverflow))?;
+    let Some(initial_index) = initial_intervals
+        .iter()
+        .position(|interval| interval.contains_interval(initial_dwell))
+    else {
+        return Ok(HybridPlanOutcome::NoPlan {
+            stats: HybridSearchStats {
+                search: context.stats,
+                model: model_work,
+            },
+            quality: if uncertain {
+                HybridQuality::NoCertifiedPlan
+            } else {
+                HybridQuality::ExactNoPlan
+            },
+        });
+    };
+
+    let initial_state = StateKey {
+        node: route.start,
+        interval_index: initial_index,
+    };
+    let mut labels = BTreeMap::<StateKey, Tick>::new();
+    let mut predecessors = BTreeMap::<StateKey, (StateKey, Move)>::new();
+    let mut queue = BinaryHeap::new();
+    context
+        .push_label(
+            &mut queue,
+            &mut labels,
+            initial_state,
+            route.start_at,
+            initial_intervals[initial_index],
+        )
+        .map_err(HybridPlannerError::Planner)?;
+
+    while !queue.is_empty() {
+        if context.stats.queue_pops == route.budget.queue_pops {
+            context.stats.exhausted_budget = Some(SearchWorkKind::QueuePops);
+            return Ok(hybrid_budget_result(context.stats, model_work, None));
+        }
+        let entry = queue.pop().ok_or(HybridPlannerError::Planner(
+            PlannerError::ArithmeticOverflow,
+        ))?;
+        context.stats.queue_pops =
+            checked_increment(context.stats.queue_pops).map_err(HybridPlannerError::Planner)?;
+        if labels.get(&entry.state) != Some(&entry.arrival) {
+            continue;
+        }
+        if entry.state.node == route.goal && entry.interval.end() == End::Forever {
+            let plan = reconstruct_plan(
+                route,
+                snapshot.token(),
+                graph.version(),
+                entry.arrival,
+                entry.state,
+                initial_state,
+                &predecessors,
+            );
+            verify_plan(graph, snapshot, route, &plan).map_err(|error| {
+                HybridPlannerError::Planner(PlannerError::InternalInvariantViolation(error))
+            })?;
+            let verification_budget = remaining_model_budget(request.model_budget, model_work);
+            let verification_work = match verify_hybrid_plan(
+                graph,
+                snapshot,
+                request,
+                &plan,
+                model,
+                verification_budget,
+            ) {
+                Ok(work) => work,
+                Err(HybridVerificationError::Model(ModelErrorKind::BudgetExhausted)) => {
+                    return Ok(hybrid_budget_result(
+                        context.stats,
+                        model_work,
+                        Some(ModelErrorKind::BudgetExhausted),
+                    ));
+                }
+                Err(error) => return Err(HybridPlannerError::Verification(error)),
+            };
+            model_work = add_model_work(model_work, verification_work)
+                .map_err(HybridPlannerError::Planner)?;
+            let quality = if model.complete() && !uncertain {
+                HybridQuality::ExactModelEarliest
+            } else {
+                HybridQuality::EarliestInCertifiedWindows
+            };
+            return Ok(HybridPlanOutcome::Found {
+                plan,
+                stats: HybridSearchStats {
+                    search: context.stats,
+                    model: model_work,
+                },
+                quality,
+            });
+        }
+        context.stats.expanded_states = checked_increment(context.stats.expanded_states)
+            .map_err(HybridPlannerError::Planner)?;
+        let outgoing: Vec<_> = graph
+            .outgoing(entry.state.node)
+            .filter(|edge| route.allowed.allows_edge(edge.id) && route.allowed.allows_node(edge.to))
+            .cloned()
+            .collect();
+        for edge in outgoing {
+            let destinations =
+                match node_intervals(edge.to, &mut context, &mut model_work, &mut uncertain)? {
+                    Some(intervals) => intervals,
+                    None => {
+                        context.stats.exhausted_budget = Some(SearchWorkKind::BoundaryExaminations);
+                        return Ok(hybrid_budget_result(
+                            context.stats,
+                            model_work,
+                            model_exhausted.then_some(ModelErrorKind::BudgetExhausted),
+                        ));
+                    }
+                };
+            let departures = if let Some(windows) = edge_windows.get(&edge.id) {
+                windows.clone()
+            } else {
+                let resource_safe = match context
+                    .edge_intervals(edge.id)
+                    .map_err(HybridPlannerError::Planner)?
+                {
+                    CacheResult::Ready(intervals) => intervals,
+                    CacheResult::BudgetExhausted => {
+                        context.stats.exhausted_budget = Some(SearchWorkKind::BoundaryExaminations);
+                        return Ok(hybrid_budget_result(context.stats, model_work, None));
+                    }
+                };
+                let end = route
+                    .latest_arrival
+                    .checked_add(DurationTicks::new(1).map_err(|_| {
+                        HybridPlannerError::Planner(PlannerError::ArithmeticOverflow)
+                    })?)
+                    .map_err(|_| HybridPlannerError::Planner(PlannerError::ArithmeticOverflow))?;
+                let bounds = Interval::finite(route.start_at, end)
+                    .map_err(|_| HybridPlannerError::Planner(PlannerError::ArithmeticOverflow))?;
+                let partition: DeparturePartition = match model.departures(
+                    edge.id,
+                    edge.duration,
+                    bounds,
+                    &mut model_work,
+                    request.model_budget,
+                ) {
+                    Ok(partition) => partition,
+                    Err(ModelErrorKind::BudgetExhausted) => {
+                        return Ok(hybrid_budget_result(
+                            context.stats,
+                            model_work,
+                            Some(ModelErrorKind::BudgetExhausted),
+                        ));
+                    }
+                    Err(error) => return Err(HybridPlannerError::Model(error)),
+                };
+                validate_departure_partition(&partition).map_err(HybridPlannerError::Model)?;
+                uncertain |= partition.spans.iter().any(|span| {
+                    matches!(
+                        span.kind,
+                        SpanKind::ConservativeBlock | SpanKind::Undetermined
+                    )
+                });
+                let windows =
+                    intersect_departure_windows(&resource_safe, &partition, edge.duration)
+                        .map_err(HybridPlannerError::Model)?;
+                edge_windows.insert(edge.id, windows.clone());
+                windows
+            };
+            for (destination_index, destination_interval) in
+                destinations.iter().copied().enumerate()
+            {
+                if !context
+                    .consume_successor()
+                    .map_err(HybridPlannerError::Planner)?
+                {
+                    context.stats.exhausted_budget = Some(SearchWorkKind::SuccessorExaminations);
+                    return Ok(hybrid_budget_result(context.stats, model_work, None));
+                }
+                let mut best = None;
+                for departure_window in departures.iter().copied() {
+                    if !context
+                        .consume_successor()
+                        .map_err(HybridPlannerError::Planner)?
+                    {
+                        context.stats.exhausted_budget =
+                            Some(SearchWorkKind::SuccessorExaminations);
+                        return Ok(hybrid_budget_result(context.stats, model_work, None));
+                    }
+                    if let Some(depart) = earliest_hybrid_departure(
+                        entry.arrival,
+                        entry.interval,
+                        edge.duration,
+                        departure_window,
+                        destination_interval,
+                        route.latest_arrival,
+                    ) {
+                        best = Some(depart);
+                        break;
+                    }
+                }
+                let Some(depart) = best else { continue };
+                let arrive = depart
+                    .checked_add(edge.duration)
+                    .map_err(|_| HybridPlannerError::Planner(PlannerError::ArithmeticOverflow))?;
+                let state = StateKey {
+                    node: edge.to,
+                    interval_index: destination_index,
+                };
+                if labels.get(&state).is_none_or(|current| arrive < *current) {
+                    context
+                        .push_label(&mut queue, &mut labels, state, arrive, destination_interval)
+                        .map_err(HybridPlannerError::Planner)?;
+                    predecessors.insert(
+                        state,
+                        (
+                            entry.state,
+                            Move {
+                                edge: edge.id,
+                                depart,
+                                arrive,
+                            },
+                        ),
+                    );
+                }
+            }
+        }
+    }
+    Ok(HybridPlanOutcome::NoPlan {
+        stats: HybridSearchStats {
+            search: context.stats,
+            model: model_work,
+        },
+        quality: if model.complete() && !uncertain {
+            HybridQuality::ExactNoPlan
+        } else {
+            HybridQuality::NoCertifiedPlan
+        },
+    })
+}
+
+fn hybrid_budget_result(
+    stats: SearchStats,
+    model: ModelWork,
+    model_error: Option<ModelErrorKind>,
+) -> HybridPlanOutcome {
+    HybridPlanOutcome::BudgetExhausted {
+        stats: HybridSearchStats {
+            search: stats,
+            model,
+        },
+        model_error,
+    }
+}
+
+fn remaining_model_budget(budget: ModelBudget, work: ModelWork) -> ModelBudget {
+    ModelBudget {
+        view_builds: budget.view_builds.saturating_sub(work.view_builds),
+        stationary_queries: budget
+            .stationary_queries
+            .saturating_sub(work.stationary_queries),
+        departure_queries: budget
+            .departure_queries
+            .saturating_sub(work.departure_queries),
+        validations: budget.validations.saturating_sub(work.validations),
+    }
+}
+
+fn add_model_work(left: ModelWork, right: ModelWork) -> Result<ModelWork, PlannerError> {
+    Ok(ModelWork {
+        view_builds: left
+            .view_builds
+            .checked_add(right.view_builds)
+            .ok_or(PlannerError::ArithmeticOverflow)?,
+        stationary_queries: left
+            .stationary_queries
+            .checked_add(right.stationary_queries)
+            .ok_or(PlannerError::ArithmeticOverflow)?,
+        departure_queries: left
+            .departure_queries
+            .checked_add(right.departure_queries)
+            .ok_or(PlannerError::ArithmeticOverflow)?,
+        validations: left
+            .validations
+            .checked_add(right.validations)
+            .ok_or(PlannerError::ArithmeticOverflow)?,
+    })
+}
+
+/// Independently validates resource claims and every model-backed route phase.
+pub fn verify_hybrid_plan<M: ConstraintModel>(
+    graph: &Graph,
+    snapshot: &Snapshot,
+    request: &HybridPlanRequest,
+    plan: &Plan,
+    model: &M,
+    budget: ModelBudget,
+) -> Result<ModelWork, HybridVerificationError> {
+    verify_plan(graph, snapshot, &request.route, plan).map_err(HybridVerificationError::Planner)?;
+    let actual = model.identity();
+    let expected = ModelIdentity {
+        domain: graph.domain(),
+        graph: graph.version(),
+        ..actual
+    };
+    if actual.domain != expected.domain || actual.graph != expected.graph {
+        return Err(HybridVerificationError::IdentityMismatch { expected, actual });
+    }
+    let mut work = ModelWork::default();
+    let mut current_node = request.route.start;
+    let mut current_arrival = request.route.start_at;
+    for movement in &plan.steps {
+        let edge = graph
+            .edge(movement.edge)
+            .ok_or(HybridVerificationError::Planner(
+                PlanValidationError::InvalidEdge {
+                    index: 0,
+                    edge: movement.edge,
+                },
+            ))?;
+        let stationary = Interval::finite(current_arrival, movement.depart)
+            .map_err(|_| HybridVerificationError::Model(ModelErrorKind::Malformed))?;
+        let partition = model
+            .stationary(current_node, stationary, &mut work, budget)
+            .map_err(HybridVerificationError::Model)?;
+        check_stationary_clear(&partition)?;
+        let departure_end = movement
+            .depart
+            .checked_add(
+                DurationTicks::new(1)
+                    .map_err(|_| HybridVerificationError::Model(ModelErrorKind::Malformed))?,
+            )
+            .map_err(|_| HybridVerificationError::Model(ModelErrorKind::Malformed))?;
+        let departure_bounds = Interval::finite(movement.depart, departure_end)
+            .map_err(|_| HybridVerificationError::Model(ModelErrorKind::Malformed))?;
+        let departure_partition = model
+            .departures(edge.id, edge.duration, departure_bounds, &mut work, budget)
+            .map_err(HybridVerificationError::Model)?;
+        check_departure_clear(&departure_partition)?;
+        current_node = edge.to;
+        current_arrival = movement.arrive;
+    }
+    let terminal = Interval::forever(current_arrival);
+    let partition = model
+        .stationary(current_node, terminal, &mut work, budget)
+        .map_err(HybridVerificationError::Model)?;
+    check_stationary_clear(&partition)?;
+    Ok(work)
+}
+
+fn check_stationary_clear(partition: &StationaryPartition) -> Result<(), HybridVerificationError> {
+    validate_stationary_partition(partition).map_err(HybridVerificationError::Model)?;
+    check_all_spans_clear(&partition.spans)
+}
+
+fn check_departure_clear(partition: &DeparturePartition) -> Result<(), HybridVerificationError> {
+    validate_departure_partition(partition).map_err(HybridVerificationError::Model)?;
+    check_all_spans_clear(&partition.spans)
+}
+
+fn check_all_spans_clear(spans: &[crate::ModelSpan]) -> Result<(), HybridVerificationError> {
+    for span in spans {
+        let outcome = match span.kind {
+            SpanKind::CertifiedClear => continue,
+            SpanKind::Conflict => ModelOutcome::Conflict,
+            SpanKind::ConservativeBlock => ModelOutcome::ConservativeBlock,
+            SpanKind::Undetermined => ModelOutcome::Undetermined,
+        };
+        return Err(HybridVerificationError::NotCertified(outcome));
+    }
+    Ok(())
 }
 
 /// Independently reconstructs, compiles, and capacity-checks a proposed route.
@@ -853,6 +1404,40 @@ fn earliest_departure(
     Some(Tick::new(depart))
 }
 
+fn earliest_hybrid_departure(
+    arrival: Tick,
+    source: Interval,
+    duration: DurationTicks,
+    departures: Interval,
+    destination: Interval,
+    horizon: Tick,
+) -> Option<Tick> {
+    let duration = duration.get();
+    let minimum_dwell = arrival.get().checked_add(1)?;
+    let mut depart = minimum_dwell.max(departures.start().get());
+    depart = depart.max(destination.start().get().saturating_sub(duration));
+    if let End::Finite(source_end) = source.end() {
+        if depart > source_end.get() {
+            return None;
+        }
+    }
+    if let End::Finite(departure_end) = departures.end() {
+        if depart >= departure_end.get() {
+            return None;
+        }
+    }
+    if depart > horizon.get().checked_sub(duration)? {
+        return None;
+    }
+    let arrive = depart.checked_add(duration)?;
+    if arrive < destination.start().get()
+        || !end_at_least(destination.end(), arrive.checked_add(1)?)
+    {
+        return None;
+    }
+    Some(Tick::new(depart))
+}
+
 fn end_at_least(end: End, tick: u64) -> bool {
     match end {
         End::Finite(bound) => tick <= bound.get(),
@@ -917,6 +1502,8 @@ fn checked_increment(value: u64) -> Result<u64, PlannerError> {
 mod tests {
     use super::*;
     use crate::graph::{Edge, Node};
+    use crate::model::{ModelIdentity, ModelSpan, ScriptedModel};
+    use crate::{ConfigurationId, ModelVersion, ProfileId};
     use crate::{
         Demand, DomainId, GraphVersion, Ledger, ModelLimits, ResourceCatalog, ResourceDefinition,
         ResourceId, Transaction,
@@ -1048,6 +1635,219 @@ mod tests {
             },
         };
         (graph, ledger, request)
+    }
+
+    #[test]
+    fn hybrid_sipp_waits_for_certified_departure_and_preserves_quality() {
+        let (graph, ledger, route) = fixture(&[], 15, Some(&[7]));
+        let stationary = [1, 2, 3]
+            .into_iter()
+            .map(|node| {
+                (
+                    NodeId::new(node),
+                    alloc::vec![ModelSpan {
+                        start: Tick::new(0),
+                        end: End::Forever,
+                        kind: SpanKind::CertifiedClear
+                    }],
+                )
+            })
+            .collect();
+        let departures = [(
+            EdgeId::new(7),
+            alloc::vec![
+                ModelSpan {
+                    start: Tick::new(0),
+                    end: End::Finite(Tick::new(5)),
+                    kind: SpanKind::Conflict
+                },
+                ModelSpan {
+                    start: Tick::new(5),
+                    end: End::Finite(Tick::new(16)),
+                    kind: SpanKind::CertifiedClear
+                },
+            ],
+        )]
+        .into_iter()
+        .collect();
+        let model = ScriptedModel::new_complete(
+            ModelIdentity {
+                domain: DomainId::new(1),
+                graph: GraphVersion::new(1),
+                profile: ProfileId::new(4),
+                configuration: ConfigurationId::new(5),
+                model: ModelVersion::new(6),
+            },
+            stationary,
+            departures,
+        );
+        let request = HybridPlanRequest {
+            route,
+            model_budget: ModelBudget {
+                stationary_queries: 4,
+                departure_queries: 2,
+                ..ModelBudget::default()
+            },
+        };
+        let outcome =
+            hybrid_plan(&graph, &ledger.snapshot(), &request, &model).expect("hybrid search");
+        let HybridPlanOutcome::Found { plan, quality, .. } = outcome else {
+            panic!("expected a route")
+        };
+        assert_eq!(plan.steps[0].depart, Tick::new(5));
+        assert_eq!(plan.arrival, Tick::new(8));
+        assert_eq!(quality, HybridQuality::ExactModelEarliest);
+        verify_hybrid_plan(
+            &graph,
+            &ledger.snapshot(),
+            &request,
+            &plan,
+            &model,
+            request.model_budget,
+        )
+        .expect("independent hybrid verification");
+        let unknown_model = ScriptedModel::new(
+            model.identity(),
+            [1, 2, 3]
+                .into_iter()
+                .map(|node| {
+                    (
+                        NodeId::new(node),
+                        alloc::vec![ModelSpan {
+                            start: Tick::new(0),
+                            end: End::Forever,
+                            kind: SpanKind::CertifiedClear
+                        }],
+                    )
+                })
+                .collect(),
+            [(
+                EdgeId::new(7),
+                alloc::vec![ModelSpan {
+                    start: Tick::new(0),
+                    end: End::Finite(Tick::new(16)),
+                    kind: SpanKind::Undetermined
+                }],
+            )]
+            .into_iter()
+            .collect(),
+        );
+        let unknown_outcome =
+            hybrid_plan(&graph, &ledger.snapshot(), &request, &unknown_model).unwrap();
+        assert!(matches!(
+            unknown_outcome,
+            HybridPlanOutcome::NoPlan {
+                quality: HybridQuality::NoCertifiedPlan,
+                ..
+            }
+        ));
+        let exhausted_request = HybridPlanRequest {
+            route: request.route.clone(),
+            model_budget: ModelBudget {
+                stationary_queries: 3,
+                departure_queries: 0,
+                ..ModelBudget::default()
+            },
+        };
+        let exhausted =
+            hybrid_plan(&graph, &ledger.snapshot(), &exhausted_request, &model).unwrap();
+        assert!(matches!(
+            exhausted,
+            HybridPlanOutcome::BudgetExhausted {
+                model_error: Some(ModelErrorKind::BudgetExhausted),
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn hybrid_sipp_matches_independent_enumeration_for_10k_seeded_models() {
+        let (graph, ledger, route) = fixture(&[(40, 3, 6)], 15, Some(&[7]));
+        let identity = ModelIdentity {
+            domain: DomainId::new(1),
+            graph: GraphVersion::new(1),
+            profile: ProfileId::new(12),
+            configuration: ConfigurationId::new(13),
+            model: ModelVersion::new(14),
+        };
+        let request = HybridPlanRequest {
+            route,
+            model_budget: ModelBudget {
+                stationary_queries: 4,
+                departure_queries: 2,
+                ..ModelBudget::default()
+            },
+        };
+        let snapshot = ledger.snapshot();
+        let mut seed = 0x243f_6a88_85a3_08d3_u64;
+        for case in 0..10_000 {
+            let mut kinds = [SpanKind::Conflict; 16];
+            for kind in &mut kinds {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                *kind = if seed & 1 == 0 {
+                    SpanKind::CertifiedClear
+                } else {
+                    SpanKind::Conflict
+                };
+            }
+            let mut spans = Vec::new();
+            let mut start = 0;
+            for index in 1..=16 {
+                if index == 16 || kinds[index] != kinds[start] {
+                    spans.push(ModelSpan {
+                        start: Tick::new(start as u64),
+                        end: End::Finite(Tick::new(index as u64)),
+                        kind: kinds[start],
+                    });
+                    start = index;
+                }
+            }
+            let stationary = [1, 2, 3]
+                .into_iter()
+                .map(|node| {
+                    (
+                        NodeId::new(node),
+                        alloc::vec![ModelSpan {
+                            start: Tick::new(0),
+                            end: End::Forever,
+                            kind: SpanKind::CertifiedClear
+                        }],
+                    )
+                })
+                .collect();
+            let model = ScriptedModel::new_complete(
+                identity,
+                stationary,
+                [(EdgeId::new(7), spans)].into_iter().collect(),
+            );
+            let expected = (1..=12).find(|depart| {
+                kinds[*depart as usize] == SpanKind::CertifiedClear
+                    && (*depart >= 6 || *depart + 3 <= 3)
+            });
+            let actual = hybrid_plan(&graph, &snapshot, &request, &model).unwrap();
+            match (expected, actual) {
+                (
+                    Some(depart),
+                    HybridPlanOutcome::Found {
+                        plan,
+                        quality: HybridQuality::ExactModelEarliest,
+                        ..
+                    },
+                ) => assert_eq!(plan.steps[0].depart.get(), depart, "case={case}"),
+                (
+                    None,
+                    HybridPlanOutcome::NoPlan {
+                        quality: HybridQuality::ExactNoPlan,
+                        ..
+                    },
+                ) => {}
+                (expected, result) => {
+                    panic!("case={case} expected={expected:?}, result={result:?}")
+                }
+            }
+        }
     }
 
     fn found(graph: &Graph, ledger: &Ledger, request: &PlanRequest) -> Plan {
