@@ -10,6 +10,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use interlock::graph::{AccessFilter, Edge, Graph, Node};
+use interlock::hybrid::{HybridCoordinator, NewExternalModelOccupancy};
 use interlock::planner::{
     HybridPlanOutcome, HybridPlanRequest, HybridQuality, PlanOutcome, PlanRequest, SearchBudget,
     hybrid_plan, plan,
@@ -19,7 +20,7 @@ use interlock::{
     BatchAttempt, BatchBudget, BatchBudgetKind, BatchFailure, BatchOutcome, BatchRequest,
     ConfigurationId, ConstraintModel, Coordinator, DECISION_VERSION, Demand, DemandSet, DomainId,
     DurationTicks, EdgeId, GraphVersion, Ledger, ModelBudget, ModelIdentity, ModelLimits,
-    ModelSpan, ModelVersion, NodeId, OwnerId, ProfileId, RequestId, ResourceCatalog,
+    ModelSpan, ModelVersion, NodeId, OwnerId, Phase, ProfileId, RequestId, ResourceCatalog,
     ResourceDefinition, ResourceId, ScriptedModel, SpanKind, StationaryEvidence, Transaction,
     validate_departure_partition, validate_stationary_partition,
 };
@@ -58,6 +59,9 @@ pub fn fuzz_input(bytes: &[u8]) {
     }
     if let Ok(scenario) = serde_json::from_slice::<HybridScenarioDto>(bytes) {
         let _ = build_hybrid(scenario);
+    }
+    if let Ok(scenario) = serde_json::from_slice::<HybridReplayScenarioDto>(bytes) {
+        let _ = build_hybrid(scenario.scenario);
     }
 }
 
@@ -108,6 +112,9 @@ fn run() -> Result<u8, (u8, String)> {
         return run_batch(&mut coordinator, &participants, budget, &alternate_orders);
     }
     if command == "replay" {
+        if let Ok(scenario) = serde_json::from_slice::<HybridReplayScenarioDto>(&bytes) {
+            return run_hybrid_replay(scenario);
+        }
         let scenario: ReplayScenario = match serde_json::from_slice(&bytes) {
             Ok(scenario) => scenario,
             Err(error) => {
@@ -466,6 +473,21 @@ fn parse_model_spans(spans: Vec<ModelSpanDto>) -> Result<Vec<ModelSpan>, String>
         .collect()
 }
 
+fn parse_hybrid_phase(phase: HybridPhaseDto) -> Result<Phase, String> {
+    match phase {
+        HybridPhaseDto::NodeHold { node } => Ok(Phase::NodeHold {
+            node: NodeId::new(parse_u64(&node, "phase.node")?),
+        }),
+        HybridPhaseDto::EdgeMotion { edge } => Ok(Phase::EdgeMotion {
+            edge: EdgeId::new(parse_u64(&edge, "phase.edge")?),
+        }),
+        HybridPhaseDto::TerminalHold { node } => Ok(Phase::TerminalHold {
+            node: NodeId::new(parse_u64(&node, "phase.node")?),
+        }),
+        HybridPhaseDto::External => Ok(Phase::External),
+    }
+}
+
 fn run_hybrid(command: &str, scenario: HybridScenarioDto) -> Result<u8, (u8, String)> {
     let built = build_hybrid(scenario).map_err(|error| {
         emit_hybrid_error(&error);
@@ -559,6 +581,196 @@ fn run_hybrid(command: &str, scenario: HybridScenarioDto) -> Result<u8, (u8, Str
         },
     };
     emit_hybrid_result(result)?;
+    Ok(0)
+}
+
+fn run_hybrid_replay(scenario: HybridReplayScenarioDto) -> Result<u8, (u8, String)> {
+    let replay_operations = scenario.operations.len() + 1;
+    let result = |kind, error| HybridReplayResultDto {
+        schema_version: 2,
+        decision_version: DECISION_VERSION,
+        result: kind,
+        operations: replay_operations.to_string(),
+        error,
+    };
+    if scenario.scenario_kind != "replay" || scenario.schema_version != 2 {
+        let message = "hybrid replay scenario_kind/schema_version must be replay/2".to_owned();
+        println!(
+            "{}",
+            serde_json::to_string(&result("replay_mismatch", Some(message.clone())))
+                .map_err(|error| (5, error.to_string()))?
+        );
+        return Err((4, message));
+    }
+    let actual = (|| -> Result<HybridReplayExpectationDto, String> {
+        let (graph, ledger, route, model, model_budget) = build_hybrid(scenario.scenario)?;
+        let request = HybridPlanRequest {
+            route,
+            model_budget,
+        };
+        let outcome = hybrid_plan(&graph, &ledger.snapshot(), &request, &model)
+            .map_err(|error| format!("hybrid planner failed: {error:?}"))?;
+        let (result, quality, arrival, steps, stats) = match outcome {
+            HybridPlanOutcome::Found {
+                plan,
+                stats,
+                quality,
+            } => (
+                "found",
+                Some(match quality {
+                    HybridQuality::ExactModelEarliest => "exact_model_earliest",
+                    HybridQuality::EarliestInCertifiedWindows => "earliest_in_certified_windows",
+                    _ => "invalid_quality",
+                }),
+                Some(plan.arrival.get().to_string()),
+                plan.steps
+                    .into_iter()
+                    .map(|step| HybridReplayMoveDto {
+                        edge: step.edge.get().to_string(),
+                        depart: step.depart.get().to_string(),
+                        arrive: step.arrive.get().to_string(),
+                    })
+                    .collect(),
+                hybrid_stats(stats),
+            ),
+            HybridPlanOutcome::NoPlan { stats, quality } => (
+                "no_plan",
+                Some(match quality {
+                    HybridQuality::NoCertifiedPlan => "no_certified_plan",
+                    HybridQuality::ExactNoPlan => "exact_no_plan",
+                    _ => "invalid_quality",
+                }),
+                None,
+                Vec::new(),
+                hybrid_stats(stats),
+            ),
+            HybridPlanOutcome::BudgetExhausted { stats, .. } => (
+                "budget_exhausted",
+                None,
+                None,
+                Vec::new(),
+                hybrid_stats(stats),
+            ),
+        };
+        let coordinator =
+            Coordinator::new(graph.clone(), ledger.clone()).map_err(|error| error.to_string())?;
+        let mut authority = HybridCoordinator::new(coordinator, model)
+            .map_err(|error| format!("hybrid authority creation failed: {error:?}"))?;
+        for operation in scenario.operations {
+            let (expected_revision, actual_revision) = match operation {
+                HybridReplayOperationDto::Register {
+                    owner,
+                    node,
+                    since,
+                    expected_revision,
+                } => {
+                    let evidence = StationaryEvidence {
+                        owner: OwnerId::new(parse_u64(&owner, "replay owner")?),
+                        node: NodeId::new(parse_u64(&node, "replay node")?),
+                        observed_at: interlock::Tick::new(parse_u64(&since, "replay since")?),
+                    };
+                    let receipt = authority
+                        .register(evidence, model_budget)
+                        .map_err(|error| format!("hybrid replay registration failed: {error:?}"))?;
+                    (expected_revision, receipt.current.revision.get())
+                }
+                HybridReplayOperationDto::ExternalAdd {
+                    owner,
+                    phase,
+                    start,
+                    end,
+                    expected_revision,
+                } => {
+                    let phase = parse_hybrid_phase(phase)?;
+                    let start = interlock::Tick::new(parse_u64(&start, "external start")?);
+                    let end = match end {
+                        Some(end) => interlock::End::Finite(interlock::Tick::new(parse_u64(
+                            &end,
+                            "external end",
+                        )?)),
+                        None => interlock::End::Forever,
+                    };
+                    let interval =
+                        interlock::Interval::new(start, end).map_err(|error| error.to_string())?;
+                    let receipt = authority
+                        .add_external_occupancies(
+                            authority.snapshot().coordinator().token(),
+                            &[NewExternalModelOccupancy {
+                                owner: OwnerId::new(parse_u64(&owner, "external owner")?),
+                                phase,
+                                interval,
+                            }],
+                            model_budget,
+                        )
+                        .map_err(|error| format!("hybrid replay external add failed: {error:?}"))?;
+                    (expected_revision, receipt.current.revision.get())
+                }
+                HybridReplayOperationDto::ExternalRemove {
+                    entry_ids,
+                    expected_revision,
+                } => {
+                    let entry_ids = entry_ids
+                        .iter()
+                        .map(|id| parse_u64(id, "model entry id").map(interlock::ModelEntryId::new))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    let receipt = authority
+                        .remove_external_occupancies(
+                            authority.snapshot().coordinator().token(),
+                            &entry_ids,
+                            model_budget,
+                        )
+                        .map_err(|error| {
+                            format!("hybrid replay external remove failed: {error:?}")
+                        })?;
+                    (expected_revision, receipt.current.revision.get())
+                }
+            };
+            let expected_revision = parse_u64(&expected_revision, "expected_revision")?;
+            if expected_revision != actual_revision {
+                return Err(format!(
+                    "hybrid replay revision mismatch: expected {expected_revision}, got {actual_revision}"
+                ));
+            }
+        }
+        let hybrid_snapshot = authority.snapshot();
+        Ok(HybridReplayExpectationDto {
+            result: result.into(),
+            quality: quality.map(str::to_owned),
+            arrival,
+            steps,
+            stats,
+            final_revision: hybrid_snapshot.revision().get().to_string(),
+            model_entries: hybrid_snapshot.model_entries().len().to_string(),
+        })
+    })();
+    let actual = match actual {
+        Ok(actual) => actual,
+        Err(message) => {
+            println!(
+                "{}",
+                serde_json::to_string(&result("replay_mismatch", Some(message.clone())))
+                    .map_err(|error| (5, error.to_string()))?
+            );
+            return Err((4, message));
+        }
+    };
+    if actual != scenario.expected {
+        let message = format!(
+            "hybrid replay expectation differs: expected {}, got {}",
+            serde_json::to_string(&scenario.expected).unwrap_or_default(),
+            serde_json::to_string(&actual).unwrap_or_default()
+        );
+        println!(
+            "{}",
+            serde_json::to_string(&result("replay_mismatch", Some(message.clone())))
+                .map_err(|error| (5, error.to_string()))?
+        );
+        return Err((5, message));
+    }
+    println!(
+        "{}",
+        serde_json::to_string(&result("replayed", None)).map_err(|error| (5, error.to_string()))?
+    );
     Ok(0)
 }
 

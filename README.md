@@ -42,12 +42,15 @@ Generate a deterministic warehouse batch scenario and run it:
 ```sh
 cargo run -p interlock-cli --bin interlock-warehouse -- 8 12 6 > warehouse.json
 cargo run -p interlock-cli -- batch warehouse.json
+cargo run -p interlock-cli -- replay tests/fixtures/hybrid_replay.json
 ```
 
 The Rust API walkthroughs are in [`docs/integration.md`](docs/integration.md).
 The approved temporal conflict-model contract and migration notes are in
 [`docs/CR-CONFLICT-MODEL.md`](docs/CR-CONFLICT-MODEL.md) and
-[`docs/MIGRATION-V0.2.md`](docs/MIGRATION-V0.2.md).
+[`docs/MIGRATION-V0.2.md`](docs/MIGRATION-V0.2.md). One-run hybrid and sparse
+time benchmark evidence is in [`docs/CONFLICT-MODEL-BENCHMARKS.md`](docs/CONFLICT-MODEL-BENCHMARKS.md),
+with release check results in [`docs/CONFLICT-MODEL-VALIDATION.md`](docs/CONFLICT-MODEL-VALIDATION.md).
 
 The library defaults to the `std` feature. Use `--no-default-features` to check
 the core's `no_std + alloc` configuration. The optional `serde` feature is for

@@ -31,6 +31,13 @@ fn hybrid_fixture() -> String {
     )
 }
 
+fn hybrid_replay_fixture() -> String {
+    format!(
+        "{}/../../tests/fixtures/hybrid_replay.json",
+        env!("CARGO_MANIFEST_DIR")
+    )
+}
+
 #[test]
 fn plan_emits_documented_json_and_exit_code() {
     let output = Command::new(env!("CARGO_BIN_EXE_interlock"))
@@ -85,6 +92,41 @@ fn hybrid_v2_validation_checks_all_supplied_partitions() {
     assert_eq!(result["result"], "valid");
     assert_eq!(result["stats"]["stationary_queries"], "2");
     assert_eq!(result["stats"]["departure_queries"], "1");
+}
+
+#[test]
+fn hybrid_v2_replay_checks_route_quality_and_work_counters() {
+    let output = Command::new(env!("CARGO_BIN_EXE_interlock"))
+        .args(["replay", &hybrid_replay_fixture()])
+        .output()
+        .expect("run CLI");
+    assert_eq!(output.status.code(), Some(0));
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout).expect("JSON result");
+    assert_eq!(result["schema_version"], 2);
+    assert_eq!(result["result"], "replayed");
+    assert_eq!(result["operations"], "4");
+}
+
+#[test]
+fn hybrid_v2_replay_reports_changed_expectation() {
+    let mut scenario: serde_json::Value =
+        serde_json::from_slice(&fs::read(hybrid_replay_fixture()).expect("read fixture"))
+            .expect("fixture JSON");
+    scenario["expected"]["arrival"] = serde_json::Value::String("9".into());
+    let path = std::env::temp_dir().join(format!(
+        "interlock-cli-{}-hybrid-replay-mismatch.json",
+        std::process::id()
+    ));
+    fs::write(&path, serde_json::to_vec(&scenario).expect("encode JSON")).expect("write input");
+    let output = Command::new(env!("CARGO_BIN_EXE_interlock"))
+        .args(["replay", path.to_str().expect("path")])
+        .output()
+        .expect("run CLI");
+    let _ = fs::remove_file(path);
+    assert_eq!(output.status.code(), Some(5));
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout).expect("JSON result");
+    assert_eq!(result["schema_version"], 2);
+    assert_eq!(result["result"], "replay_mismatch");
 }
 
 #[test]

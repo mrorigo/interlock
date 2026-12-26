@@ -5,6 +5,8 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
+repository.workspace = true
+documentation.workspace = true
 
 [features]
 default = ["std"]
@@ -33,6 +35,12 @@ required-features = ["std"]
 [[bench]]
 name = "workloads"
 path = "../../benches/workloads.rs"
+harness = false
+required-features = ["std"]
+
+[[bench]]
+name = "hybrid_planning"
+path = "../../benches/hybrid_planning.rs"
 harness = false
 required-features = ["std"]
 

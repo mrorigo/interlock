@@ -29,6 +29,10 @@ jobs:
         run: cargo test --workspace --all-features --release
       - name: WASM no_std library
         run: cargo check -p interlock --no-default-features --target wasm32-unknown-unknown
+      - name: Core package verification
+        run: cargo package -p interlock
+      - name: CLI package verification with workspace core
+        run: cargo package -p interlock-cli --config 'patch.crates-io.interlock.path="crates/interlock"'
 
   msrv:
     runs-on: ubuntu-latest
@@ -53,3 +57,7 @@ jobs:
         run: cargo install cargo-fuzz --locked
       - name: Check fuzz targets
         run: cargo fuzz check
+      - name: Partition fuzz smoke
+        run: cargo fuzz run model_partitions -- -max_total_time=5
+      - name: Hybrid DTO fuzz smoke
+        run: cargo fuzz run hybrid_dtos -- -max_total_time=5

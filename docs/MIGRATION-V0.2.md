@@ -36,13 +36,19 @@ arrival or recovery evidence.
 
 Hybrid interchange uses schema version 2 and a `scenario_kind` of `hybrid`.
 The v2 DTOs carry model identity, stationary and departure partitions, and
-explicit model budgets. A v1 parser must reject v2 input. A v2 parser must
-reject unknown versions and unknown fields instead of treating them as a
-resource-only scenario.
+explicit model budgets. `replay` accepts a schema-v2 envelope with a nested
+hybrid scenario, expected decision, and ordered authority operations. It checks
+the planning result, quality, route, and work counters, then replays managed
+registration and external occupancy add/remove operations against expected
+shared revisions and model-entry count. A v1 parser must reject v2 input. A v2
+parser must reject unknown versions and unknown fields instead of treating
+them as a resource-only scenario.
 
 ## Current release boundary
 
-The hybrid Rust APIs and v2 DTO contract are additive. The v0.2 release remains
-gated on complete hybrid CLI replay, fault-injection coverage, fuzz evidence,
-benchmarks, package checks, and release version alignment. The Footprint
-adapter remains a separate v0.3 integration.
+The hybrid Rust APIs and v2 DTO contract are additive. Replay does not model
+the full live execution-gate lifecycle. Both crate archives verify locally;
+the CLI package check patches its unpublished core dependency to the workspace
+crate. Publish the core crate before publishing the CLI crate. No tag or
+publication is part of this implementation. The Footprint adapter remains a
+separate v0.3 integration.

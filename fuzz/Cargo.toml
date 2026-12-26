@@ -45,3 +45,10 @@ path = "fuzz_targets/model_partitions.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "hybrid_dtos"
+path = "fuzz_targets/hybrid_dtos.rs"
+test = false
+doc = false
+bench = false

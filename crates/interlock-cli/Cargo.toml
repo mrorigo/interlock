@@ -5,6 +5,8 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
+repository.workspace = true
+documentation.workspace = true
 
 [[bin]]
 name = "interlock"
@@ -17,7 +19,7 @@ path = "src/bin/warehouse_scenario.rs"
 doc = false
 
 [dependencies]
-interlock = { path = "../interlock", version = "0.1.0", features = ["serde"] }
+interlock = { path = "../interlock", version = "0.2.0", features = ["serde"] }
 serde_json = "1"
 
 [lints]

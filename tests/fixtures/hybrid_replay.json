@@ -1,0 +1,173 @@
+{
+  "scenario_kind": "replay",
+  "schema_version": 2,
+  "scenario": {
+    "scenario_kind": "hybrid",
+    "schema_version": 2,
+    "domain": "1",
+    "graph_version": "1",
+    "resources": [
+      {
+        "id": "10",
+        "capacity": 1
+      },
+      {
+        "id": "20",
+        "capacity": 1
+      },
+      {
+        "id": "30",
+        "capacity": 1
+      }
+    ],
+    "nodes": [
+      {
+        "id": "1",
+        "hold": [
+          {
+            "resource": "10",
+            "units": 1
+          }
+        ]
+      },
+      {
+        "id": "2",
+        "hold": [
+          {
+            "resource": "20",
+            "units": 1
+          }
+        ]
+      }
+    ],
+    "edges": [
+      {
+        "id": "7",
+        "from": "1",
+        "to": "2",
+        "duration": "3",
+        "transit": [
+          {
+            "resource": "30",
+            "units": 1
+          }
+        ]
+      }
+    ],
+    "claims": [],
+    "request": {
+      "id": "1",
+      "owner": "1",
+      "start": "1",
+      "goal": "2",
+      "start_at": "0",
+      "latest_arrival": "20",
+      "allowed_nodes": null,
+      "allowed_edges": null,
+      "budget": {
+        "queue_pops": "1000",
+        "successor_examinations": "10000",
+        "boundary_examinations": "10000"
+      }
+    },
+    "model": {
+      "profile": "1",
+      "configuration": "1",
+      "model_version": "1",
+      "complete": true,
+      "stationary": [
+        {
+          "node": "1",
+          "spans": [
+            {
+              "start": "0",
+              "end": null,
+              "kind": "certified_clear"
+            }
+          ]
+        },
+        {
+          "node": "2",
+          "spans": [
+            {
+              "start": "0",
+              "end": null,
+              "kind": "certified_clear"
+            }
+          ]
+        }
+      ],
+      "departures": [
+        {
+          "edge": "7",
+          "spans": [
+            {
+              "start": "0",
+              "end": "5",
+              "kind": "conflict"
+            },
+            {
+              "start": "5",
+              "end": "21",
+              "kind": "certified_clear"
+            }
+          ]
+        }
+      ]
+    },
+    "model_budget": {
+      "view_builds": "0",
+      "stationary_queries": "4",
+      "departure_queries": "2",
+      "validations": "10"
+    }
+  },
+  "expected": {
+    "result": "found",
+    "quality": "exact_model_earliest",
+    "arrival": "8",
+    "steps": [
+      {
+        "edge": "7",
+        "depart": "5",
+        "arrive": "8"
+      }
+    ],
+    "stats": {
+      "queue_pops": "2",
+      "successor_examinations": "2",
+      "boundary_examinations": "5",
+      "stationary_queries": "4",
+      "departure_queries": "2",
+      "validations": "0"
+    },
+    "final_revision": "3",
+    "model_entries": "1"
+  },
+  "operations": [
+    {
+      "kind": "register",
+      "owner": "1",
+      "node": "1",
+      "since": "0",
+      "expected_revision": "1"
+    },
+    {
+      "kind": "external_add",
+      "owner": "9",
+      "phase": {
+        "kind": "external"
+      },
+      "start": "0",
+      "end": null,
+      "expected_revision": "2"
+    },
+    {
+      "kind": "external_remove",
+      "entry_ids": [
+        "2"
+      ],
+      "expected_revision": "3"
+    }
+  ]
+}

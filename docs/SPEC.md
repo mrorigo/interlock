@@ -890,6 +890,9 @@ callers use the explicit hybrid graph builder when resource demands may be
 empty, bind a temporal model identity, and use hybrid planning and authority
 types. Hybrid wire data uses schema v2 and must be rejected by v1 readers;
 unknown schema versions must never fall back to resource-only interpretation.
+The v2 CLI replay envelope checks a scripted hybrid planning decision against
+its recorded outcome, route, quality, and operation counters. Authority and
+execution-gate replay remain outside the current v2 replay implementation.
 
 Implement only after correctness and independent demand are established. Each extension requires a new normative model and fixtures.
 
