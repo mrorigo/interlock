@@ -19,12 +19,12 @@ cargo bench -p interlock --bench hybrid_planning
 
 | Departure spans | Unknown stride | p50 ns | p95 ns | p99 ns | max ns | Operations | Found | Unknown quality |
 |---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| 2 | none | 1,750 | 9,334 | 104,917 | 104,917 | 8 | 31/31 | 0/31 |
-| 32 | none | 2,584 | 9,958 | 29,500 | 29,500 | 8 | 31/31 | 0/31 |
-| 512 | none | 9,833 | 15,875 | 47,125 | 47,125 | 8 | 31/31 | 0/31 |
-| 2,048 | none | 26,458 | 38,250 | 43,917 | 43,917 | 8 | 31/31 | 0/31 |
-| 2,048 | 100 | 26,709 | 53,834 | 76,416 | 76,416 | 8 | 31/31 | 31/31 |
-| 2,048 | 2 | 26,083 | 26,833 | 37,875 | 37,875 | 8 | 31/31 | 31/31 |
+| 2 | none | 2,000 | 11,750 | 124,833 | 124,833 | 8 | 31/31 | 0/31 |
+| 32 | none | 2,542 | 7,625 | 8,500 | 8,500 | 8 | 31/31 | 0/31 |
+| 512 | none | 9,959 | 20,083 | 41,209 | 41,209 | 8 | 31/31 | 0/31 |
+| 2,048 | none | 26,250 | 35,375 | 57,417 | 57,417 | 8 | 31/31 | 0/31 |
+| 2,048 | 100 | 25,083 | 29,000 | 53,500 | 53,500 | 8 | 31/31 | 31/31 |
+| 2,048 | 2 | 26,417 | 44,458 | 48,333 | 48,333 | 8 | 31/31 | 31/31 |
 
 Unknown stride inserts an undetermined span every N spans. Any such span
 lowers result quality to a route earliest within certified windows. The route
@@ -34,11 +34,11 @@ under the index-based percentile calculation used by the benchmark.
 
 | Workload | Entries | p50 ns | p95 ns | p99 ns | max ns | Operations | Successes |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| Hybrid external batch commit | 10 | 709 | 2,167 | 2,833 | 2,833 | 10 | 31/31 |
-| Hybrid external batch commit | 100 | 3,958 | 8,208 | 9,250 | 9,250 | 100 | 31/31 |
-| Hybrid external batch commit | 1,000 | 42,375 | 65,292 | 73,916 | 73,916 | 1,000 | 31/31 |
-| Hybrid external batch commit | 10,000 | 619,875 | 784,250 | 948,208 | 948,208 | 10,000 | 31/31 |
-| Hybrid live gate validation | one transit grant | 2,208 | 5,125 | 6,667 | 6,667 | 1 | 31/31 |
+| Hybrid external batch commit | 10 | 625 | 4,333 | 7,625 | 7,625 | 10 | 31/31 |
+| Hybrid external batch commit | 100 | 3,542 | 8,791 | 60,042 | 60,042 | 100 | 31/31 |
+| Hybrid external batch commit | 1,000 | 43,542 | 79,750 | 84,542 | 84,542 | 1,000 | 31/31 |
+| Hybrid external batch commit | 10,000 | 647,500 | 838,834 | 875,459 | 875,459 | 10,000 | 31/31 |
+| Hybrid live gate validation | one transit grant | 2,292 | 5,167 | 6,583 | 6,583 | 1 | 31/31 |
 
 ## Resource-only workloads
 

@@ -10,8 +10,8 @@ use crate::ledger::{
     CommitError, Conflict, NewClaim, Provenance, SafeIntervalError, Snapshot, SnapshotToken,
 };
 use crate::model::{
-    ConstraintModel, DeparturePartition, ModelBudget, ModelErrorKind, ModelIdentity, ModelOutcome,
-    ModelWork, SpanKind, StationaryPartition, intersect_departure_windows,
+    ConstraintModel, DeparturePartition, ModelBudget, ModelEntry, ModelErrorKind, ModelIdentity,
+    ModelOutcome, ModelWork, SpanKind, StationaryPartition, intersect_departure_windows,
     intersect_stationary_windows, validate_departure_partition, validate_stationary_partition,
 };
 use crate::time::{End, Interval};
@@ -546,6 +546,19 @@ pub fn hybrid_plan<M: ConstraintModel>(
     request: &HybridPlanRequest,
     model: &M,
 ) -> Result<HybridPlanOutcome, HybridPlannerError> {
+    hybrid_plan_with_view(graph, snapshot, request, model, &[])
+}
+
+/// Finds the earliest route while exposing published model occupancies to
+/// view-aware model implementations. Entries should exclude the requesting
+/// owner's replaceable commitments.
+pub fn hybrid_plan_with_view<M: ConstraintModel>(
+    graph: &Graph,
+    snapshot: &Snapshot,
+    request: &HybridPlanRequest,
+    model: &M,
+    model_entries: &[ModelEntry],
+) -> Result<HybridPlanOutcome, HybridPlannerError> {
     let route = &request.route;
     validate_request(graph, snapshot, route).map_err(HybridPlannerError::Planner)?;
     let identity = model.identity();
@@ -583,7 +596,13 @@ pub fn hybrid_plan<M: ConstraintModel>(
             CacheResult::BudgetExhausted => return Ok(None),
         };
         let bounds = Interval::forever(route.start_at);
-        let partition = match model.stationary(node, bounds, model_work, request.model_budget) {
+        let partition = match model.stationary_with_view(
+            node,
+            bounds,
+            model_entries,
+            model_work,
+            request.model_budget,
+        ) {
             Ok(partition) => partition,
             Err(ModelErrorKind::BudgetExhausted) => {
                 model_exhausted = true;
@@ -685,13 +704,14 @@ pub fn hybrid_plan<M: ConstraintModel>(
                 HybridPlannerError::Planner(PlannerError::InternalInvariantViolation(error))
             })?;
             let verification_budget = remaining_model_budget(request.model_budget, model_work);
-            let verification_work = match verify_hybrid_plan(
+            let verification_work = match verify_hybrid_plan_with_view(
                 graph,
                 snapshot,
                 request,
                 &plan,
                 model,
                 verification_budget,
+                model_entries,
             ) {
                 Ok(work) => work,
                 Err(HybridVerificationError::Model(ModelErrorKind::BudgetExhausted)) => {
@@ -760,10 +780,11 @@ pub fn hybrid_plan<M: ConstraintModel>(
                     .map_err(|_| HybridPlannerError::Planner(PlannerError::ArithmeticOverflow))?;
                 let bounds = Interval::finite(route.start_at, end)
                     .map_err(|_| HybridPlannerError::Planner(PlannerError::ArithmeticOverflow))?;
-                let partition: DeparturePartition = match model.departures(
+                let partition: DeparturePartition = match model.departures_with_view(
                     edge.id,
                     edge.duration,
                     bounds,
+                    model_entries,
                     &mut model_work,
                     request.model_budget,
                 ) {
@@ -919,6 +940,21 @@ pub fn verify_hybrid_plan<M: ConstraintModel>(
     model: &M,
     budget: ModelBudget,
 ) -> Result<ModelWork, HybridVerificationError> {
+    verify_hybrid_plan_with_view(graph, snapshot, request, plan, model, budget, &[])
+}
+
+/// Independently validates a route while exposing published model occupancies
+/// to view-aware model implementations. Entries should exclude the requesting
+/// owner's replaceable commitments.
+pub fn verify_hybrid_plan_with_view<M: ConstraintModel>(
+    graph: &Graph,
+    snapshot: &Snapshot,
+    request: &HybridPlanRequest,
+    plan: &Plan,
+    model: &M,
+    budget: ModelBudget,
+    model_entries: &[ModelEntry],
+) -> Result<ModelWork, HybridVerificationError> {
     verify_plan(graph, snapshot, &request.route, plan).map_err(HybridVerificationError::Planner)?;
     let actual = model.identity();
     let expected = ModelIdentity {
@@ -944,7 +980,7 @@ pub fn verify_hybrid_plan<M: ConstraintModel>(
         let stationary = Interval::finite(current_arrival, movement.depart)
             .map_err(|_| HybridVerificationError::Model(ModelErrorKind::Malformed))?;
         let partition = model
-            .stationary(current_node, stationary, &mut work, budget)
+            .stationary_with_view(current_node, stationary, model_entries, &mut work, budget)
             .map_err(HybridVerificationError::Model)?;
         check_stationary_clear(&partition)?;
         let departure_end = movement
@@ -957,7 +993,14 @@ pub fn verify_hybrid_plan<M: ConstraintModel>(
         let departure_bounds = Interval::finite(movement.depart, departure_end)
             .map_err(|_| HybridVerificationError::Model(ModelErrorKind::Malformed))?;
         let departure_partition = model
-            .departures(edge.id, edge.duration, departure_bounds, &mut work, budget)
+            .departures_with_view(
+                edge.id,
+                edge.duration,
+                departure_bounds,
+                model_entries,
+                &mut work,
+                budget,
+            )
             .map_err(HybridVerificationError::Model)?;
         check_departure_clear(&departure_partition)?;
         current_node = edge.to;
@@ -965,7 +1008,7 @@ pub fn verify_hybrid_plan<M: ConstraintModel>(
     }
     let terminal = Interval::forever(current_arrival);
     let partition = model
-        .stationary(current_node, terminal, &mut work, budget)
+        .stationary_with_view(current_node, terminal, model_entries, &mut work, budget)
         .map_err(HybridVerificationError::Model)?;
     check_stationary_clear(&partition)?;
     Ok(work)

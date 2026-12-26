@@ -360,6 +360,22 @@ pub trait ConstraintModel {
         budget: ModelBudget,
     ) -> Result<StationaryPartition, ModelErrorKind>;
 
+    /// Returns stationary safety while accounting for the supplied published
+    /// model occupancies. The view excludes the requesting owner's replacement
+    /// entries; implementations that do not use dynamic occupancies can retain
+    /// the default behavior.
+    fn stationary_with_view(
+        &self,
+        node: NodeId,
+        bounds: crate::Interval,
+        entries: &[ModelEntry],
+        work: &mut ModelWork,
+        budget: ModelBudget,
+    ) -> Result<StationaryPartition, ModelErrorKind> {
+        let _ = entries;
+        self.stationary(node, bounds, work, budget)
+    }
+
     /// Returns edge-departure safety over the requested exact interval.
     fn departures(
         &self,
@@ -369,6 +385,23 @@ pub trait ConstraintModel {
         work: &mut ModelWork,
         budget: ModelBudget,
     ) -> Result<DeparturePartition, ModelErrorKind>;
+
+    /// Returns edge-departure safety while accounting for the supplied
+    /// published model occupancies. The view excludes the requesting owner's
+    /// replacement entries; implementations that do not use dynamic
+    /// occupancies can retain the default behavior.
+    fn departures_with_view(
+        &self,
+        edge: EdgeId,
+        duration: crate::DurationTicks,
+        bounds: crate::Interval,
+        entries: &[ModelEntry],
+        work: &mut ModelWork,
+        budget: ModelBudget,
+    ) -> Result<DeparturePartition, ModelErrorKind> {
+        let _ = entries;
+        self.departures(edge, duration, bounds, work, budget)
+    }
 
     /// Validates one complete immutable additional-occupancy view.
     fn validate_view(

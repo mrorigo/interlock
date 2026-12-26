@@ -142,11 +142,18 @@ impl<M: ConstraintModel> HybridCoordinator<M> {
             route: request.clone(),
             model_budget,
         };
-        planner::hybrid_plan(
+        let model_view: Vec<_> = self
+            .entries
+            .iter()
+            .filter(|entry| entry.owner != request.owner)
+            .cloned()
+            .collect();
+        planner::hybrid_plan_with_view(
             self.coordinator.graph(),
             &draft,
             &hybrid_request,
             &self.model,
+            &model_view,
         )
         .map_err(HybridCoordinatorError::Planner)
     }
@@ -201,13 +208,20 @@ impl<M: ConstraintModel> HybridCoordinator<M> {
             route: request.clone(),
             model_budget: budget,
         };
-        planner::verify_hybrid_plan(
+        let model_view: Vec<_> = self
+            .entries
+            .iter()
+            .filter(|entry| entry.owner != request.owner)
+            .cloned()
+            .collect();
+        planner::verify_hybrid_plan_with_view(
             self.coordinator.graph(),
             self.coordinator.snapshot().reservations(),
             &hybrid_request,
             &plan,
             &self.model,
             budget,
+            &model_view,
         )
         .map_err(HybridCoordinatorError::InvalidHybridPlan)?;
         let mut next = self.next_entry_id;
@@ -282,6 +296,7 @@ impl<M: ConstraintModel> HybridCoordinator<M> {
             })
             .cloned()
             .collect();
+        let model_view = candidate.clone();
         let mut next = self.next_entry_id;
         let mut used = crate::ModelWork::default();
         for proposed in &proposal.plans {
@@ -296,13 +311,14 @@ impl<M: ConstraintModel> HybridCoordinator<M> {
                 route: participant.request.clone(),
                 model_budget: subtract_model_budget(budget, used),
             };
-            let work = planner::verify_hybrid_plan(
+            let work = planner::verify_hybrid_plan_with_view(
                 self.coordinator.graph(),
                 &draft,
                 &request,
                 &proposed.plan,
                 &self.model,
                 request.model_budget,
+                &model_view,
             )
             .map_err(HybridCoordinatorError::InvalidHybridPlan)?;
             used = add_model_work(used, work)
@@ -532,12 +548,134 @@ fn allocate(
 mod tests {
     use super::*;
     use crate::graph::{AccessFilter, Edge, Node};
+    use crate::model::{
+        ConstraintModel, DeparturePartition, ModelOperation, ModelSpan, ModelWork, SpanKind,
+        StationaryPartition,
+    };
     use crate::planner::{HybridPlanOutcome, PlanRequest, SearchBudget, hybrid_plan};
     use crate::{
         Demand, DemandSet, DomainId, DurationTicks, GraphVersion, Ledger, ModelLimits,
         ResourceCatalog, ResourceDefinition, ResourceId, Tick,
     };
     use core::num::NonZeroU32;
+
+    #[derive(Clone)]
+    struct OccupiedNodeModel {
+        identity: ModelIdentity,
+    }
+
+    impl ConstraintModel for OccupiedNodeModel {
+        fn identity(&self) -> ModelIdentity {
+            self.identity
+        }
+
+        fn complete(&self) -> bool {
+            true
+        }
+
+        fn stationary(
+            &self,
+            _node: crate::NodeId,
+            bounds: crate::Interval,
+            work: &mut ModelWork,
+            budget: ModelBudget,
+        ) -> Result<StationaryPartition, ModelErrorKind> {
+            work.charge(ModelOperation::StationaryQuery, budget)?;
+            Ok(StationaryPartition {
+                bounds,
+                spans: alloc::vec![ModelSpan {
+                    start: bounds.start(),
+                    end: bounds.end(),
+                    kind: SpanKind::CertifiedClear,
+                }],
+            })
+        }
+
+        fn stationary_with_view(
+            &self,
+            node: crate::NodeId,
+            bounds: crate::Interval,
+            entries: &[ModelEntry],
+            work: &mut ModelWork,
+            budget: ModelBudget,
+        ) -> Result<StationaryPartition, ModelErrorKind> {
+            work.charge(ModelOperation::StationaryQuery, budget)?;
+            let blocking = entries.iter().find_map(|entry| {
+                let occupied_node = match entry.phase {
+                    Phase::NodeHold { node } | Phase::TerminalHold { node } => node,
+                    Phase::EdgeMotion { .. } | Phase::External => return None,
+                };
+                if occupied_node != node {
+                    return None;
+                }
+                let start = entry.interval.start().max(bounds.start());
+                let end = entry.interval.end().min(bounds.end());
+                (end > crate::End::Finite(start)).then_some((start, end))
+            });
+            let spans = if let Some((blocked_start, blocked_end)) = blocking {
+                let mut spans = Vec::new();
+                if bounds.start() < blocked_start {
+                    spans.push(ModelSpan {
+                        start: bounds.start(),
+                        end: crate::End::Finite(blocked_start),
+                        kind: SpanKind::CertifiedClear,
+                    });
+                }
+                spans.push(ModelSpan {
+                    start: blocked_start,
+                    end: blocked_end,
+                    kind: SpanKind::Conflict,
+                });
+                if blocked_end < bounds.end() {
+                    let crate::End::Finite(clear_start) = blocked_end else {
+                        return Err(ModelErrorKind::Malformed);
+                    };
+                    spans.push(ModelSpan {
+                        start: clear_start,
+                        end: bounds.end(),
+                        kind: SpanKind::CertifiedClear,
+                    });
+                }
+                spans
+            } else {
+                alloc::vec![ModelSpan {
+                    start: bounds.start(),
+                    end: bounds.end(),
+                    kind: SpanKind::CertifiedClear,
+                }]
+            };
+            Ok(StationaryPartition { bounds, spans })
+        }
+
+        fn departures(
+            &self,
+            _edge: crate::EdgeId,
+            _duration: DurationTicks,
+            bounds: crate::Interval,
+            work: &mut ModelWork,
+            budget: ModelBudget,
+        ) -> Result<DeparturePartition, ModelErrorKind> {
+            work.charge(ModelOperation::DepartureQuery, budget)?;
+            Ok(DeparturePartition {
+                bounds,
+                spans: alloc::vec![ModelSpan {
+                    start: bounds.start(),
+                    end: bounds.end(),
+                    kind: SpanKind::CertifiedClear,
+                }],
+            })
+        }
+
+        fn validate_view(
+            &self,
+            _entries: &[ModelEntry],
+            work: &mut ModelWork,
+            budget: ModelBudget,
+        ) -> Result<ModelOutcome, ModelErrorKind> {
+            work.charge(ModelOperation::Validation, budget)?;
+            Ok(ModelOutcome::Certified)
+        }
+    }
 
     #[test]
     fn managed_plan_publishes_resource_and_model_state_at_one_revision() {
@@ -686,6 +824,119 @@ mod tests {
         assert!(removed.removed.is_empty());
         assert_eq!(removed.current.revision.get(), 4);
         assert_eq!(authority.snapshot().model_entries().len(), 3);
+    }
+
+    #[test]
+    fn proposal_uses_other_owners_model_entries_to_wait_for_clearance() {
+        let limits = ModelLimits::default();
+        let catalog = ResourceCatalog::new(
+            (1..=3).map(|id| ResourceDefinition {
+                id: ResourceId::new(id),
+                capacity: NonZeroU32::new(1).unwrap(),
+            }),
+            limits,
+        )
+        .unwrap();
+        let demand = |id| {
+            DemandSet::new(
+                alloc::vec![Demand {
+                    resource: ResourceId::new(id),
+                    units: NonZeroU32::new(1).unwrap(),
+                }],
+                &catalog,
+                limits,
+            )
+            .unwrap()
+        };
+        let graph = Graph::new_hybrid(
+            DomainId::new(5),
+            GraphVersion::new(5),
+            &catalog,
+            alloc::vec![
+                Node {
+                    id: crate::NodeId::new(1),
+                    hold: demand(1),
+                },
+                Node {
+                    id: crate::NodeId::new(2),
+                    hold: demand(2),
+                },
+            ],
+            alloc::vec![Edge {
+                id: crate::EdgeId::new(7),
+                from: crate::NodeId::new(1),
+                to: crate::NodeId::new(2),
+                duration: DurationTicks::new(1).unwrap(),
+                transit: demand(3),
+            }],
+            limits,
+        )
+        .unwrap();
+        let identity = ModelIdentity {
+            domain: DomainId::new(5),
+            graph: GraphVersion::new(5),
+            profile: crate::ProfileId::new(5),
+            configuration: crate::ConfigurationId::new(5),
+            model: crate::ModelVersion::new(5),
+        };
+        let model = OccupiedNodeModel { identity };
+        let mut authority = HybridCoordinator::new(
+            Coordinator::new(graph, Ledger::new(DomainId::new(5), catalog)).unwrap(),
+            model,
+        )
+        .unwrap();
+        let budget = ModelBudget {
+            stationary_queries: 100,
+            departure_queries: 100,
+            validations: 100,
+            ..ModelBudget::default()
+        };
+        let evidence = StationaryEvidence {
+            owner: OwnerId::new(1),
+            node: crate::NodeId::new(1),
+            observed_at: Tick::new(0),
+        };
+        authority.register(evidence, budget).unwrap();
+        authority
+            .add_external_occupancies(
+                authority.snapshot().coordinator().token(),
+                &[NewExternalModelOccupancy {
+                    owner: OwnerId::new(99),
+                    phase: Phase::NodeHold {
+                        node: crate::NodeId::new(2),
+                    },
+                    interval: crate::Interval::finite(Tick::new(0), Tick::new(5)).unwrap(),
+                }],
+                budget,
+            )
+            .unwrap();
+        let request = PlanRequest {
+            id: crate::RequestId::new(5),
+            owner: OwnerId::new(1),
+            start: crate::NodeId::new(1),
+            goal: crate::NodeId::new(2),
+            start_at: Tick::new(0),
+            latest_arrival: Tick::new(10),
+            allowed: AccessFilter::all(),
+            budget: SearchBudget {
+                queue_pops: 100,
+                successor_examinations: 100,
+                boundary_examinations: 100,
+            },
+        };
+        let outcome = authority
+            .propose(&request, evidence, budget)
+            .expect("proposal query succeeds");
+        let HybridPlanOutcome::Found { plan, .. } = outcome else {
+            panic!("expected a route after the model occupancy clears")
+        };
+        assert_eq!(plan.steps[0].depart, Tick::new(4));
+        assert_eq!(plan.arrival, Tick::new(5));
+        let receipt = authority
+            .commit_plan(&request, evidence, plan, budget)
+            .expect("view-aware verification accepts the clearance time");
+        assert_eq!(receipt.commit.current.revision.get(), 3);
+        assert_eq!(authority.snapshot().model_entries().len(), 4);
     }
 
     #[test]

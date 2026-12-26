@@ -122,3 +122,20 @@ a specification/conformance update.
   verification. Execution-time geometry authorization requires a live-model
   implementation and retains transit locks until accepted arrival or recovery
   evidence. The core does not verify the correctness of a model's certificates.
+
+## D010 — published occupancy is visible to hybrid route queries
+
+- **Status:** Accepted for v0.2 implementation
+- **Decision:** Add view-aware stationary and departure query hooks that
+  receive published model occupancies. Hybrid proposals and independent route
+  verification pass entries owned by other participants and omit the
+  requesting owner's replaceable managed entries. Existing model
+  implementations retain source compatibility through defaults that call the
+  original query methods. Complete candidate-view validation remains required
+  before publication.
+- **Reason:** Commit-time rejection preserves safety but cannot help a planner
+  find another departure or route around an occupancy that already exists in
+  the model authority.
+- **Impact:** Dynamic occupancy-aware models should implement the view-aware
+  hooks. Legacy models continue to work for static temporal partitions and
+  rely on full-view validation to reject conflicts at commit.

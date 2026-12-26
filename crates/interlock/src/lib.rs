@@ -58,7 +58,8 @@ pub use multi::{
 };
 pub use planner::{
     HybridPlanOutcome, HybridPlanRequest, HybridPlannerError, HybridQuality, HybridSearchStats,
-    HybridVerificationError, hybrid_plan, verify_hybrid_plan,
+    HybridVerificationError, hybrid_plan, hybrid_plan_with_view, verify_hybrid_plan,
+    verify_hybrid_plan_with_view,
 };
 pub use resource::{Demand, DemandSet, ResourceCatalog, ResourceDefinition};
 pub use time::{DurationTicks, End, Interval, TimeError};

@@ -132,8 +132,21 @@ impl<M: LiveConstraintModel> HybridExecutionCoordinator<M> {
             route: request.clone(),
             model_budget,
         };
-        planner::hybrid_plan(snapshot.coordinator().graph(), &draft, &hybrid, &self.model)
-            .map_err(HybridExecutionError::Planner)
+        let model_view: Vec<_> = self
+            .planned
+            .iter()
+            .chain(&self.live_locks)
+            .filter(|entry| entry.owner != request.owner)
+            .cloned()
+            .collect();
+        planner::hybrid_plan_with_view(
+            snapshot.coordinator().graph(),
+            &draft,
+            &hybrid,
+            &self.model,
+            &model_view,
+        )
+        .map_err(HybridExecutionError::Planner)
     }
 
     /// Registers an owner only after stationary-lock validation succeeds.
@@ -176,13 +189,21 @@ impl<M: LiveConstraintModel> HybridExecutionCoordinator<M> {
             route: request.clone(),
             model_budget: budget,
         };
-        planner::verify_hybrid_plan(
+        let model_view: Vec<_> = self
+            .planned
+            .iter()
+            .chain(&self.live_locks)
+            .filter(|entry| entry.owner != request.owner)
+            .cloned()
+            .collect();
+        planner::verify_hybrid_plan_with_view(
             self.execution.snapshot().coordinator().graph(),
             self.execution.snapshot().coordinator().reservations(),
             &hybrid,
             &plan,
             &self.model,
             budget,
+            &model_view,
         )
         .map_err(HybridExecutionError::InvalidHybridPlan)?;
         let mut staged_execution = self.execution.clone();

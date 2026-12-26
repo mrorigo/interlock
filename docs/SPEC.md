@@ -865,7 +865,11 @@ conservative block, undetermined, budget exhaustion, malformed output, and
 internal errors remain distinct outcomes. A departure window is a set of
 integer departure ticks; it is not an edge occupancy interval. Resource-safe
 edge intervals are converted to departures whose full transit occupancy fits,
-then intersected with certified model departures.
+then intersected with certified model departures. Authority-backed queries
+also receive the immutable published model occupancy view, excluding the
+requesting owner's replaceable entries. Model implementations can use this
+view to return partitions that avoid other owners' managed and external
+occupancies. Complete candidate-view validation remains mandatory at commit.
 
 Hybrid snapshots bind resource claims and additional model entries to one
 revision. Commits rebuild canonical phases and validate the full candidate

@@ -18,6 +18,12 @@ departure partitions. Build a `HybridPlanRequest` with explicit model budgets,
 then call `hybrid_plan`. `verify_hybrid_plan` repeats resource and model checks
 against the exact route phases.
 
+For dynamic occupancy-aware planning, implement `stationary_with_view` and
+`departures_with_view`. `HybridCoordinator::propose` supplies other owners'
+published model entries and omits the requesting owner's replaceable entries.
+The defaults call the original methods, preserving static-model behavior;
+full-view commit validation still rejects any conflicting candidate.
+
 Only `CertifiedClear` spans are usable. Conservative and undetermined spans
 remain blocked and lower the result quality. A model must explicitly declare
 its partitions complete before a hybrid search can report exact-model
